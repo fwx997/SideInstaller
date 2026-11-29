@@ -951,6 +951,9 @@ final class Engine {
         // With “Start LocalDevVPN when needed” on, a missing tunnel is started
         // now; if it still doesn't come up, the wait below asks for it.
         _ = await tunnelUp()
+        if CompanionMaintenanceSettings.isAvailable, CompanionMaintenanceSettings.isShortcut, !vpnConnected {
+            throw EngineError.message(L("LocalDevVPN isn't connected. Connect it, then try again."))
+        }
         // The blocker last logged, so each one is announced once.
         var announced: String?
         while true {
@@ -2980,7 +2983,29 @@ final class Engine {
 
     /// True when something that needs the tunnel starts LocalDevVPN itself, so
     /// the UI needn't ask for the tunnel first.
-    var startsVPNWhenNeeded: Bool { autoStartVPN && localDevVPNInstalled }
+    var startsVPNWhenNeeded: Bool {
+        guard let settings = CompanionMaintenanceSettings.configuration else {
+            return autoStartVPN && localDevVPNInstalled
+        }
+        let enabled = settings["autoOpen"] as? Bool ?? true
+        let local = settings["destination"] as? String == "localDevVPN"
+        return enabled && (!local || localDevVPNInstalled) &&
+            CompanionMaintenanceSettings.launchURL(callbackScheme: "sideinstaller") != nil
+    }
+
+    @MainActor
+    private func startConfiguredVPN() async -> Bool {
+        guard CompanionMaintenanceSettings.isAvailable else { return await startLocalDevVPN() }
+        guard !Task.isCancelled, !CompanionMaintenanceSettings.isShortcut,
+              UIApplication.shared.applicationState == .active,
+              let callback = Self.callbackScheme,
+              let url = CompanionMaintenanceSettings.launchURL(callbackScheme: callback) else { return false }
+        lastVPNStartAttempt = Date()
+        let opened = await UIApplication.shared.open(url)
+        if !opened { lastVPNStartAttempt = nil }
+        log("Configured VPN app launch accepted: \(opened)")
+        return opened
+    }
 
     /// True when the tunnel is up, or will be started by what needs it.
     var tunnelAvailable: Bool { vpnConnected || startsVPNWhenNeeded }
@@ -2994,20 +3019,25 @@ final class Engine {
         // its probe answers before LocalDevVPN is opened over it.
         await settleNetworkStatus()
         guard !vpnConnected, startsVPNWhenNeeded else { return vpnConnected }
+        if CompanionMaintenanceSettings.isAvailable,
+           CompanionMaintenanceSettings.isShortcut || UIApplication.shared.applicationState != .active {
+            return false
+        }
         // A handover a moment ago is still under way: wait for it, don't
         // open LocalDevVPN again.
         let handingOver = lastVPNStartAttempt.map { Date().timeIntervalSince($0) < 5 } ?? false
         if !handingOver {
-            guard await startLocalDevVPN() else { return false }
+            guard await startConfiguredVPN() else { return false }
         }
         // Only time back in SideInstaller counts, so a while spent in
         // LocalDevVPN (its VPN permission prompt, say) doesn't use up the wait.
         var waited = 0.0
-        while waited < 15 {
+        let deadline = ProcessInfo.processInfo.systemUptime + 300
+        while waited < 15 && ProcessInfo.processInfo.systemUptime < deadline {
             try? await Task.sleep(nanoseconds: 500_000_000)
             if Task.isCancelled { return false }
             refreshNetworkStatus()
-            if vpnConnected {
+            if vpnConnected && UIApplication.shared.applicationState == .active {
                 log("Tunnel up.")
                 return true
             }

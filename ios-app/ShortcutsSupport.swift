@@ -45,7 +45,9 @@ enum Shortcuts {
         do {
             let companionLease = try CompanionOperationLease.acquire()
             defer { companionLease.release() }
-            return try await work()
+            return try await CompanionMaintenanceSettings.$isShortcut.withValue(true) {
+                try await work()
+            }
         } catch is CancellationError {
             engine.log("Shortcuts: \(action) stopped.")
             throw CancellationError()

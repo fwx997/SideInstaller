@@ -58,7 +58,7 @@ struct SettingsView: View {
                 accountSection
                 languageSection
                 soundsSection
-                tunnelSection
+                if !CompanionMaintenanceSettings.isAvailable { tunnelSection }
                 developerModeSection
                 downloadsSection
                 anisetteSection
