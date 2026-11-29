@@ -986,7 +986,13 @@ mod tests {
                 .count()
         };
         let phone = async {
-            while plays(&log) < 1 {
+            // The stub logs `play` before removing its old closed marker.
+            // A status poll proves that first command has finished, so closing
+            // the player now cannot race with that startup cleanup.
+            while !std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("apple-player status")
+            {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             std::fs::write(home.join("minis-player-closed"), b"").unwrap();
