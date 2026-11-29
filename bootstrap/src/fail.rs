@@ -18,6 +18,8 @@ pub struct Fail {
     /// The iPhone refused the connection, as it does on every port while it's
     /// on mobile data without Wi-Fi (mobile.rs).
     pub refused: bool,
+    /// User presence is required; a saved pairing must not be replaced.
+    pub needs_recent_unlock: bool,
 }
 
 impl Fail {
@@ -28,6 +30,7 @@ impl Fail {
             by_user: false,
             known: false,
             refused: false,
+            needs_recent_unlock: false,
         }
     }
 
@@ -37,6 +40,13 @@ impl Fail {
         Self {
             known: true,
             ..Self::new(advice, "")
+        }
+    }
+
+    pub fn recent_unlock() -> Self {
+        Self {
+            needs_recent_unlock: true,
+            ..Self::known("This device has not been unlocked recently. Unlock it, then return to Open Minis and try again. The pairing file was kept; do not pair again.")
         }
     }
 

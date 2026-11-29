@@ -1492,4 +1492,12 @@ let japaneseStrings: [String: String] = [
         "モバイルデータ通信",
     "Mobile Data Mode":
         "モバイルデータモード",
+
+    // Download transfer state and device unlock guidance.
+    "Connecting…": "接続中…",
+    "Downloading…": "ダウンロード中…",
+    "Processing…": "処理中…",
+    "Total size unknown": "合計サイズ不明",
+    "Waiting for data…": "データを待機中…",
+    "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.": "このデバイスは最近ロック解除されていません。ロックを解除してから戻り、もう一度お試しください。ペアリングファイルは保持されています。再ペアリングは不要です。",
 ]

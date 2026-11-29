@@ -133,6 +133,10 @@ typedef enum TunnelFailureKind {
    * Anything else — the RSD handshake inside the tunnel, a parse failure, …
    */
   TunnelFailureOther = 6,
+  /**
+   * iOS requires a recent unlock; keep the current pairing file.
+   */
+  TunnelFailureRecentUnlock = 7,
 } TunnelFailureKind;
 
 typedef struct AdapterHandle AdapterHandle;

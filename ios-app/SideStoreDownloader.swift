@@ -539,11 +539,10 @@ struct ReleaseCatalog {
 /// into Documents.
 enum SideStoreDownloader {
 
-    /// Told how much of a release download has arrived (0…1) as it does, for
-    /// a caller that shows it, as Side by Side does. Set for the task that
-    /// downloads (`$reportProgress.withValue`); unset, nothing is reported.
+    /// Reports bytes, size and transfer rate for the task that downloads.
+    /// Set with `$reportTransfer.withValue`; unset, nothing is reported.
     /// Called on the download's own queue.
-    @TaskLocal static var reportProgress: (@Sendable (Double) -> Void)?
+    @TaskLocal static var reportTransfer: (@Sendable (IPADownloadProgress) -> Void)?
 
     struct GHAsset: Decodable {
         let name: String
@@ -989,7 +988,7 @@ enum SideStoreDownloader {
                               log: @escaping (String) -> Void) async throws -> Fetched {
         log("Downloading \(name) …")
         let download = ResumingDownload(from: url, name: name, idleTimeout: idleTimeout,
-                                        progress: reportProgress, log: log)
+                                        progress: reportTransfer, log: log)
         do {
             let file = try await download.run()
             let tag = download.tag.map { ", release \($0)" } ?? ""
@@ -1003,13 +1002,13 @@ enum SideStoreDownloader {
     }
 
     /// Downloads a pasted link into its own temp directory, saved as `name`.
-    /// `progress` is called on an arbitrary queue.
+    /// `progress` is called on the task's serial delegate queue.
     ///
     /// Separate from `fetch`: there's no release tag to record, and errors refer
     /// to the link rather than GitHub.
     static func fetchDirect(_ url: URL,
                             named name: String,
-                            progress: @escaping (Double) -> Void) async throws -> URL {
+                            progress: @escaping @Sendable (IPADownloadProgress) -> Void) async throws -> URL {
         var req = URLRequest(url: url)
         req.setValue("SideInstaller", forHTTPHeaderField: "User-Agent")
 
@@ -1018,35 +1017,22 @@ enum SideStoreDownloader {
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         let dest = staging.appendingPathComponent(name)
 
-        return try await withCheckedThrowingContinuation { cont in
-            // Progress is observed via KVO on the task's `Progress` instead of
-            // a download delegate, which would conflict over the downloaded file.
-            var observation: NSKeyValueObservation?
-            let task = URLSession.shared.downloadTask(with: req) { file, response, error in
-                observation?.invalidate()
-                do {
-                    if let error { throw error }
-                    guard let file, let http = response as? HTTPURLResponse else {
-                        throw DownloadError.badURL
-                    }
-                    guard (200...299).contains(http.statusCode) else {
-                        throw DownloadError.linkStatus(http.statusCode)
-                    }
-                    // The temp file is deleted when this handler returns, so
-                    // move it now.
-                    try FileManager.default.moveItem(at: file, to: dest)
-                    cont.resume(returning: dest)
-                } catch let urlError as URLError {
-                    cont.resume(throwing: urlError.code == .cancelled
-                                ? CancellationError() : DownloadError.unreachable(urlError))
-                } catch {
-                    cont.resume(throwing: error)
-                }
-            }
-            observation = task.progress.observe(\.fractionCompleted) { done, _ in
-                progress(done.fractionCompleted)
-            }
-            task.resume()
+        var kept = false
+        defer { if !kept { try? FileManager.default.removeItem(at: staging) } }
+        progress(IPADownloadProgress())
+        let delegate = DirectIPADownloadProgress(report: progress)
+        do {
+            let (file, response) = try await URLSession.shared.download(for: req, delegate: delegate)
+            defer { try? FileManager.default.removeItem(at: file) }
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse else { throw DownloadError.badURL }
+            guard (200...299).contains(http.statusCode) else { throw DownloadError.linkStatus(http.statusCode) }
+            try FileManager.default.moveItem(at: file, to: dest)
+            kept = true
+            return dest
+        } catch let urlError as URLError {
+            if urlError.code == .cancelled { throw CancellationError() }
+            throw DownloadError.unreachable(urlError)
         }
     }
 
@@ -1526,8 +1512,8 @@ private final class ResumingDownload: NSObject, URLSessionDataDelegate, @uncheck
     /// A transfer that gets no data for this long has stalled, once the file
     /// has started arriving.
     private let idleTimeout: TimeInterval
-    /// Told the fraction that has arrived, once the file's size is known.
-    private let progress: (@Sendable (Double) -> Void)?
+    private let progress: (@Sendable (IPADownloadProgress) -> Void)?
+    private var transfer = IPADownloadTracker()
     private let log: (String) -> Void
     private let queue: OperationQueue = {
         let queue = OperationQueue()
@@ -1561,7 +1547,7 @@ private final class ResumingDownload: NSObject, URLSessionDataDelegate, @uncheck
     private var finish: CheckedContinuation<Error?, Never>?
 
     init(from start: URL, name: String, idleTimeout: TimeInterval,
-         progress: (@Sendable (Double) -> Void)? = nil, log: @escaping (String) -> Void) {
+         progress: (@Sendable (IPADownloadProgress) -> Void)? = nil, log: @escaping (String) -> Void) {
         self.start = start
         self.name = name
         self.idleTimeout = idleTimeout
@@ -1572,6 +1558,7 @@ private final class ResumingDownload: NSObject, URLSessionDataDelegate, @uncheck
 
     /// Returns the downloaded file, `file`.
     func run() async throws -> URL {
+        progress?(transfer.progress)
         guard FileManager.default.createFile(atPath: file.path, contents: nil),
               let handle = try? FileHandle(forWritingTo: file) else {
             throw CocoaError(.fileWriteUnknown)
@@ -1596,10 +1583,14 @@ private final class ResumingDownload: NSObject, URLSessionDataDelegate, @uncheck
 
             let transferred = (status == 200 || status == 206) && !misaligned
             if transferred, error == nil, total.map({ written >= $0 }) ?? true {
+                progress?(transfer.processing())
                 return file
             }
             // Asked for the bytes after the last one: there are none.
-            if status == 416, let total, written == total { return file }
+            if status == 416, let total, written == total {
+                progress?(transfer.processing())
+                return file
+            }
 
             let reason: SideStoreDownloader.DownloadError
             // What the log says went wrong, when HTTP's status doesn't.
@@ -1731,6 +1722,7 @@ private final class ResumingDownload: NSObject, URLSessionDataDelegate, @uncheck
         }
         responded = true
         storage = response.url
+        reportTransfer()
         completionHandler(.allow)
     }
 
@@ -1738,9 +1730,7 @@ private final class ResumingDownload: NSObject, URLSessionDataDelegate, @uncheck
         do {
             try output?.write(contentsOf: data)
             written += data.count
-            if let progress, let total, total > 0 {
-                progress(min(1, Double(written) / Double(total)))
-            }
+            reportTransfer()
         } catch {
             writeError = error
             dataTask.cancel()
@@ -1754,10 +1744,16 @@ private final class ResumingDownload: NSObject, URLSessionDataDelegate, @uncheck
 
     // MARK: Helpers
 
+    private func reportTransfer() {
+        progress?(transfer.record(received: Int64(written), expected: total.map { Int64($0) }))
+    }
+
     /// Drops what was saved, for a response that starts from the first byte.
     private func truncate() {
         try? output?.truncate(atOffset: 0)
         written = 0
+        total = nil
+        reportTransfer()
     }
 
     private static func megabytes(_ bytes: Int) -> String {

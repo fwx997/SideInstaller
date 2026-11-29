@@ -277,6 +277,8 @@ final class SideBySideManager: ObservableObject {
     @Published private(set) var targetOSVersion: String?
     /// How much of the download has arrived (0…1), while that step is running.
     @Published private(set) var downloadProgress: Double = 0
+    @Published private(set) var downloadTransfer: IPADownloadProgress?
+    private var downloadTransferID: UUID?
     /// Home-screen name of what landed on their iPhone.
     @Published private(set) var installedAppName: String?
     /// True while their iPhone has to pair from its own Settings, which it
@@ -1338,6 +1340,9 @@ final class SideBySideManager: ObservableObject {
         discardDownload()
         setStep(.download, .active)
         downloadProgress = 0
+        downloadTransferID = UUID()
+        downloadTransfer = IPADownloadProgress()
+        defer { downloadTransferID = nil; downloadTransfer = nil }
         let file: URL
         if let source = app.source {
             file = try await downloadBuild(source, channel: channel)
@@ -1358,9 +1363,7 @@ final class SideBySideManager: ObservableObject {
         engine.log("Fetching the latest SideInstaller release from \(Self.releaseIPA.absoluteString) …")
         do {
             let file = try await SideStoreDownloader.fetchDirect(
-                Self.releaseIPA, named: Self.ipaFileName) { fraction in
-                    Task { @MainActor in self.downloadProgress = fraction }
-                }
+                Self.releaseIPA, named: Self.ipaFileName, progress: transferReporter())
             // Validate now, so an error page or truncated download doesn't fail
             // later during signing.
             guard IPALibrary.looksLikeIPA(file) else {
@@ -1385,14 +1388,12 @@ final class SideBySideManager: ObservableObject {
             return onDisk.url
         }
         engine.log("Fetching the \(channel.displayName) \(source.displayName) release …")
-        let report: @Sendable (Double) -> Void = { [weak self] fraction in
-            Task { @MainActor in self?.downloadProgress = fraction }
-        }
+        let report = transferReporter()
         // Their iOS, not this iPhone's, decides which AltStore version goes on.
         let theirOS = targetOSVersion.flatMap(SideStoreDownloader.osVersion)
             ?? ProcessInfo.processInfo.operatingSystemVersion
         do {
-            let path = try await SideStoreDownloader.$reportProgress.withValue(report) {
+            let path = try await SideStoreDownloader.$reportTransfer.withValue(report) {
                 try await SideStoreDownloader.downloadLatest(source: source, channel: channel,
                                                              runningOn: theirOS) { [weak self] line in
                     self?.engine.log(line)
@@ -1407,6 +1408,19 @@ final class SideBySideManager: ObservableObject {
                 return onDisk.url
             }
             throw EngineError.message(L("Couldn't download %@: %@", source.displayName, short(error)))
+        }
+    }
+
+    @MainActor
+    private func transferReporter() -> @Sendable (IPADownloadProgress) -> Void {
+        let id = downloadTransferID
+        return { [weak self] transfer in
+            Task { @MainActor in
+                guard let self, let id, self.downloadTransferID == id else { return }
+                guard transfer.updatedAt >= (self.downloadTransfer?.updatedAt ?? 0) else { return }
+                self.downloadTransfer = transfer
+                self.downloadProgress = transfer.fraction ?? 0
+            }
         }
     }
 
@@ -2671,6 +2685,7 @@ struct SideBySideView: View {
                     }
                 }
                 InstallProgressBar(progress: manager.overallProgress, tint: progressTint)
+                downloadStatus
                 VStack(spacing: 0) {
                     ForEach(Array(steps.enumerated()), id: \.element) { index, step in
                         SideBySideStepRow(title: step.title(for: manager.runApp),
@@ -2680,6 +2695,13 @@ struct SideBySideView: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var downloadStatus: some View {
+        if let transfer = manager.downloadTransfer {
+            IPADownloadProgressView(progress: transfer)
         }
     }
 
@@ -2729,7 +2751,7 @@ struct SideBySideView: View {
             if manager.waitingForTrust { return L("Waiting for them to tap Trust…") }
             return L("Looking for their iPhone…")
         case .download:
-            return L("%d%% downloaded", Int(manager.downloadProgress * 100))
+            return manager.downloadTransfer?.title ?? L("Downloading…")
         case .install:
             return L("%d%% uploaded", Int(engine.installProgress * 100))
         case .setUp:

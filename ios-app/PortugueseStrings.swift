@@ -1520,4 +1520,12 @@ let portugueseStrings: [String: String] = [
         "Dados celulares",
     "Mobile Data Mode":
         "Modo Dados Celulares",
+
+    // Download transfer state and device unlock guidance.
+    "Connecting…": "Conectando…",
+    "Downloading…": "Baixando…",
+    "Processing…": "Processando…",
+    "Total size unknown": "Tamanho total desconhecido",
+    "Waiting for data…": "Aguardando dados…",
+    "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.": "Este dispositivo não foi desbloqueado recentemente. Desbloqueie-o, volte e tente novamente. O arquivo de emparelhamento foi mantido; não é necessário emparelhar novamente.",
 ]

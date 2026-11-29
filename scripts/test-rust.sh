@@ -21,7 +21,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CORE="$ROOT/rust-core"
-VENDORED=(idevice isideload apple-codesign-quick)
+VENDORED=(idevice idevice-ffi isideload apple-codesign-quick)
 # Tests that can't run here: idevice's round trip reads a pairing file from
 # /var/lib/lockdown on the machine running it.
 SKIP=(pairing_file::test_pairing_file_roundtrip)
@@ -55,7 +55,7 @@ for node in meta["resolve"]["nodes"]:
 ')"
 
 # rust-core's [patch.crates-io] entries, as --config arguments.
-patches=()
+patches=(--config "patch.\"https://github.com/jkcoxson/idevice.git\".idevice.path=\"$CORE/vendor/idevice\"")
 while IFS= read -r spec; do
   [ -n "$spec" ] && patches+=(--config "$spec")
 done < <(awk -v core="$CORE" '

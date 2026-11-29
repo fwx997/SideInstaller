@@ -81,14 +81,19 @@ pub enum Source {
 }
 
 pub async fn ensure(args: &Args, path: &Path) -> Result<Source> {
+    ensure_with_verification(args, path, tunnel::verify(args.device, path)).await
+}
+
+async fn ensure_with_verification(args: &Args, path: &Path, verify: impl Future<Output = Result<()>>) -> Result<Source> {
     let mut saved_refused = None;
     if path.exists() {
         ui::activity("trying the pairing file saved on an earlier run");
-        match tunnel::verify(args.device, path).await {
+        match verify.await {
             Ok(()) => {
                 ui::ok("this iPhone accepts the pairing file saved on an earlier run");
                 return Ok(Source::Saved);
             }
+            Err(f) if f.needs_recent_unlock => return Err(f),
             Err(f) => {
                 ui::note("This iPhone doesn't accept the saved pairing file, so siboot pairs again.");
                 ui::detail(&f.raw);
@@ -115,6 +120,7 @@ pub async fn ensure(args: &Args, path: &Path) -> Result<Source> {
     pair_here(args, path, &bridge, notify).await?;
     ui::activity("checking the new pairing with this iPhone");
     tunnel::verify(args.device, path).await.map_err(|f| {
+        if f.needs_recent_unlock { return f; }
         Fail::new(
             format!("Paired, but this iPhone doesn't accept the new pairing: {}", f.advice),
             f.raw,
@@ -755,6 +761,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn unlock_requirement_preserves_saved_pairing_and_never_starts_repair() {
+        let home = temp_home("recent-unlock");
+        let path = home.join("rp_pairing_file.plist");
+        let original = b"existing pairing must stay byte-identical";
+        std::fs::write(&path, original).unwrap();
+        let crate::Parsed::Run(args) = crate::parse_args(["--home".to_string(), home.to_string_lossy().into_owned()]).unwrap() else {
+            panic!("expected run arguments");
+        };
+        let result = ensure_with_verification(&args, &path, async { Err(Fail::recent_unlock()) }).await;
+        assert!(matches!(result, Err(ref failure) if failure.needs_recent_unlock));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     // ------------------------------------------------------------ pairing here

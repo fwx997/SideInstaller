@@ -443,9 +443,7 @@ struct ContentView: View {
     /// The button's caption: what an import is doing, or what is loaded.
     private var importLabel: String {
         guard engine.isImportingIPA else { return engine.customIPAName ?? L("Import .ipa") }
-        // A file copy reports no fraction; a link download does.
-        guard let fraction = engine.importProgress else { return L("Importing…") }
-        return L("Downloading… %d%%", Int(fraction * 100))
+        return engine.importTransfer?.title ?? L("Importing…")
     }
 
     /// Text field for importing an IPA from a direct download link.
@@ -481,13 +479,11 @@ struct ContentView: View {
                 .disabled(!linkIsUsable)
             }
             .fieldBackground()
-            // Progress bar for link downloads (file copies report no progress).
-            if engine.isImportingIPA, let fraction = engine.importProgress {
-                ProgressView(value: fraction)
-                    .tint(Theme.accent)
+            if engine.isImportingIPA, let transfer = engine.importTransfer {
+                IPADownloadProgressView(progress: transfer)
             }
         }
-        .animation(.smooth(duration: 0.25), value: engine.importProgress == nil)
+        .animation(.smooth(duration: 0.25), value: engine.importTransfer == nil)
     }
 
     /// True once the field holds something worth trying to download.
@@ -899,6 +895,9 @@ struct ContentView: View {
 
             InstallProgressBar(progress: engine.overallProgress, tint: progressTint)
 
+            if let transfer = engine.downloadTransfer {
+                IPADownloadProgressView(progress: transfer)
+            }
             stepSection
         }
     }

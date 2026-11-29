@@ -69,6 +69,8 @@ pub enum TunnelFailureKind {
     TunnelFailureTlsHandshake = 5,
     /// Anything else — the RSD handshake inside the tunnel, a parse failure, …
     TunnelFailureOther = 6,
+    /// iOS requires a recent unlock; keep the current pairing file.
+    TunnelFailureRecentUnlock = 7,
 }
 
 /// Where a candidate host came from, named in the dial log so a failing run
@@ -131,6 +133,9 @@ struct TunnelFailure {
 
 impl TunnelFailure {
     fn new(kind: TunnelFailureKind, error: IdeviceError) -> Self {
+        let kind = if error.requires_recent_unlock() {
+            TunnelFailureKind::TunnelFailureRecentUnlock
+        } else { kind };
         Self { kind, error }
     }
 
@@ -918,4 +923,24 @@ fn get_pin(cb: Option<extern "C" fn(*mut c_void) -> *const c_char>, ctx: &PinCtx
         }
     }
     "000000".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use idevice::remote_pairing::errors::RemotePairingError;
+
+    #[test]
+    fn recent_unlock_survives_both_pair_verify_and_listener_classification() {
+        for kind in [TunnelFailureKind::TunnelFailurePairVerify, TunnelFailureKind::TunnelFailureOther] {
+            let failure = TunnelFailure::new(kind, RemotePairingError::RecentUnlockRequired.into());
+            assert_eq!(failure.kind, TunnelFailureKind::TunnelFailureRecentUnlock);
+            assert!(failure.error.requires_recent_unlock());
+        }
+        let rejected = TunnelFailure::new(TunnelFailureKind::TunnelFailurePairVerify,
+            RemotePairingError::PairVerifyFailed.into());
+        assert_eq!(rejected.kind, TunnelFailureKind::TunnelFailurePairVerify);
+        let malformed = TunnelFailure::other(IdeviceError::UnexpectedResponse("missing port".into()));
+        assert_eq!(malformed.kind, TunnelFailureKind::TunnelFailureOther);
+    }
 }

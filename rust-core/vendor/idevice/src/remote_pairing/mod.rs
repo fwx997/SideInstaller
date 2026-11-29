@@ -29,6 +29,8 @@ mod socket;
 pub mod tls_psk;
 mod tlv;
 pub mod tunnel;
+#[cfg(test)]
+mod recent_unlock_tests;
 
 // export
 pub use peer_device::{PeerDevice, compute_auth_tag};
@@ -107,7 +109,8 @@ impl<R: RpPairingSocketProvider> RemotePairingClient<R> {
     {
         self.attempt_pair_verify().await?;
 
-        if self.validate_pairing(pairing_file).await.is_err() {
+        if let Err(error) = self.validate_pairing(pairing_file).await {
+            if error.requires_recent_unlock() { return Err(error); }
             self.pair(pairing_file, pin_callback).await?;
         }
         Ok(())
@@ -332,6 +335,7 @@ impl<R: RpPairingSocketProvider> RemotePairingClient<R> {
 
         debug!("Waiting for attemptPairVerify response");
         let response = self.inner.recv_plain().await?;
+        errors::check_device_error(&response)?;
         // The device's own handshake reply — its wire protocol version and, in
         // `deviceOptions`, what it says it will and won't do. Only the byte
         // count was ever logged, which is no help when the device later accepts
@@ -403,6 +407,7 @@ impl<R: RpPairingSocketProvider> RemotePairingClient<R> {
         .await?;
 
         let response = self.inner.recv_plain().await?;
+        errors::check_device_error(&response)?;
         let response = match response
             .get_by("event")
             .and_then(|x| x.get_by("_0"))
@@ -810,6 +815,7 @@ impl<R: RpPairingSocketProvider> RemotePairingClient<R> {
 
         let value: plist::Value = serde_json::from_slice(&decrypted)
             .map_err(|e| IdeviceError::InternalError(e.to_string()))?;
+        errors::check_device_error(&value)?;
 
         // Extract response._1
         let result = value
@@ -838,7 +844,7 @@ impl<R: RpPairingSocketProvider> RemotePairingClient<R> {
         });
 
         let response = self.send_receive_encrypted_request(request).await?;
-        debug!("createListener response: {response:#?}");
+        errors::check_device_error(&response)?;
 
         let port = response
             .get_by("createListener")
@@ -876,6 +882,7 @@ impl<R: RpPairingSocketProvider> RemotePairingClient<R> {
 
     async fn receive_pairing_data(&mut self) -> Result<plist::Value, IdeviceError> {
         let response = self.inner.recv_plain().await?;
+        errors::check_device_error(&response)?;
 
         let response = match response.get_by("event").and_then(|x| x.get_by("_0")) {
             Some(r) => r,

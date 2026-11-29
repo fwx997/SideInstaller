@@ -874,6 +874,8 @@ let chineseStrings: [String: String] = [
     "Tap Trust": "轻点“信任”",
     "Unlock this iPhone and tap Trust when it asks.":
         "解锁此 iPhone，并在询问时轻点“信任”。",
+    "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.":
+        "此设备近期未解锁。请先解锁，再返回重试。已保留原配对文件，无需重新配对。",
 
     "A signing certificate already exists": "已存在签名证书",
     "Apple returned error 7460: this Apple ID already has an iOS development certificate, or a request for one is still pending.":
@@ -1480,4 +1482,11 @@ let chineseStrings: [String: String] = [
         "蜂窝数据",
     "Mobile Data Mode":
         "蜂窝数据模式",
+
+    // Download transfer state and device unlock guidance.
+    "Connecting…": "连接中…",
+    "Downloading…": "下载中…",
+    "Processing…": "处理中…",
+    "Total size unknown": "总大小未知",
+    "Waiting for data…": "等待数据…",
 ]

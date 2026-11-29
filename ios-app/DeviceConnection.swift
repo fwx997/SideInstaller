@@ -112,6 +112,7 @@ final class DeviceConnection {
         /// Whether re-pairing might fix this failure. False for route/network
         /// failures, where the pairing file isn't the problem.
         var repairingCouldHelp: Bool {
+            if kind == TunnelFailureRecentUnlock { return false }
             // A new lockdown record would be hung up on just the same. Pairing
             // this iPhone with itself makes an RPPairing record instead, which
             // only iOS 27 can do.
@@ -185,6 +186,8 @@ final class DeviceConnection {
                               raw: FFIError?) -> String {
         let tried = ([deviceIP, "127.0.0.1"] + candidates).joined(separator: ", ")
         switch kind {
+        case TunnelFailureRecentUnlock:
+            return ErrorHelp.explained(L("This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again."))
         case TunnelFailureHostsRefused:
             return """
                 The device answered on the RSD port at \(deviceIP), then the tunnel port \

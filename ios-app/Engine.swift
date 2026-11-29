@@ -540,8 +540,11 @@ final class Engine {
     private(set) var customIPABuild: InstallSource?
     /// True while a picked IPA is being copied in.
     private(set) var isImportingIPA = false
-    /// Download progress of a link import (0…1); nil for file imports.
-    private(set) var importProgress: Double?
+    /// Link transfers report actual bytes; nil distinguishes a local file copy.
+    private(set) var importTransfer: IPADownloadProgress?
+    private(set) var downloadTransfer: IPADownloadProgress?
+    @ObservationIgnored private var importTransferID: UUID?
+    @ObservationIgnored private var downloadTransferID: UUID?
     /// The App ID cost a custom IPA's run is waiting on the go-ahead for.
     private(set) var appIDCost: AppIDCost?
     /// Resumed with the answer to `appIDCost`: true to sign and install.
@@ -1017,13 +1020,7 @@ final class Engine {
             }
             // A reused pairing file may be stale: re-pair once and retry.
             // Only possible when this iPhone can self-pair (iOS 27+).
-            guard reused, canSelfPair else { throw error }
-            // Don't re-pair if the tunnel never reached the device: the pairing
-            // file isn't the problem, and a new PIN wouldn't fix it.
-            if let tunnel = error as? DeviceConnection.TunnelError,
-               !tunnel.repairingCouldHelp {
-                throw error
-            }
+            guard Self.shouldRepairPairing(after: error, reused: reused, canSelfPair: canSelfPair) else { throw error }
             log(lockdownClosed
                 ? "The pairing file holds only a lockdown record, and lockdownd hangs up on those through LocalDevVPN from iOS 26.4 on. Pairing this iPhone with itself instead, for an RPPairing record…"
                 : "Saved pairing didn't work (\(short(error))). Pairing fresh…")
@@ -1034,6 +1031,12 @@ final class Engine {
             try await pair()
             try await connect()
         }
+    }
+
+    static func shouldRepairPairing(after error: Error, reused: Bool, canSelfPair: Bool) -> Bool {
+        guard reused, canSelfPair else { return false }
+        // Network failures and a recent-unlock requirement do not invalidate keys.
+        return (error as? DeviceConnection.TunnelError)?.repairingCouldHelp ?? true
     }
 
     @MainActor
@@ -1741,10 +1744,25 @@ final class Engine {
     private func downloadBuild(source: InstallSource, channel: ReleaseChannel,
                                version: ReleaseVersion?) async throws -> String {
         let log: (String) -> Void = { line in self.log(line) }
-        guard let version else {
-            return try await SideStoreDownloader.downloadLatest(source: source, channel: channel, log: log)
+        let id = UUID()
+        downloadTransferID = id
+        downloadTransfer = IPADownloadProgress()
+        defer {
+            if downloadTransferID == id { downloadTransferID = nil; downloadTransfer = nil }
         }
-        return try await SideStoreDownloader.download(version, source: source, channel: channel, log: log)
+        let report: @Sendable (IPADownloadProgress) -> Void = { [weak self] transfer in
+            Task { @MainActor in
+                guard let self, self.downloadTransferID == id else { return }
+                guard transfer.updatedAt >= (self.downloadTransfer?.updatedAt ?? 0) else { return }
+                self.downloadTransfer = transfer
+            }
+        }
+        return try await SideStoreDownloader.$reportTransfer.withValue(report) {
+            guard let version else {
+                return try await SideStoreDownloader.downloadLatest(source: source, channel: channel, log: log)
+            }
+            return try await SideStoreDownloader.download(version, source: source, channel: channel, log: log)
+        }
     }
 
     /// A build as the log names it: "Nightly SideStore", or "SideStore 0.6.3".
@@ -1868,15 +1886,24 @@ final class Engine {
             return false
         }
         isImportingIPA = true
-        importProgress = 0
-        defer { isImportingIPA = false; importProgress = nil }
+        let id = UUID()
+        importTransferID = id
+        importTransfer = IPADownloadProgress()
+        defer { isImportingIPA = false; importTransferID = nil; importTransfer = nil }
         lastError = nil
         log("Downloading \(url.absoluteString) …")
         do {
             let downloaded = try await SideStoreDownloader.fetchDirect(
-                url, named: Self.importFileName(for: url)) { fraction in
-                    Task { @MainActor in self.importProgress = fraction }
+                url, named: Self.importFileName(for: url)) { [weak self] transfer in
+                    Task { @MainActor in
+                        guard let self, self.importTransferID == id else { return }
+                        guard transfer.updatedAt >= (self.importTransfer?.updatedAt ?? 0) else { return }
+                        self.importTransfer = transfer
+                    }
                 }
+            importTransfer?.phase = .processing
+            importTransfer?.bytesPerSecond = 0
+            importTransfer?.updatedAt = ProcessInfo.processInfo.systemUptime
             // The download lives in its own staging directory; remove all of it.
             defer { try? FileManager.default.removeItem(at: downloaded.deletingLastPathComponent()) }
             let dest = try await Self.copyImport(from: downloaded)

@@ -1526,4 +1526,12 @@ let vietnameseStrings: [String: String] = [
         "Dữ liệu di động",
     "Mobile Data Mode":
         "Chế độ dữ liệu di động",
+
+    // Download transfer state and device unlock guidance.
+    "Connecting…": "Đang kết nối…",
+    "Downloading…": "Đang tải xuống…",
+    "Processing…": "Đang xử lý…",
+    "Total size unknown": "Chưa rõ tổng dung lượng",
+    "Waiting for data…": "Đang chờ dữ liệu…",
+    "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.": "Thiết bị này gần đây chưa được mở khóa. Hãy mở khóa, sau đó quay lại và thử lại. Tệp ghép đôi đã được giữ lại; không cần ghép đôi lại.",
 ]

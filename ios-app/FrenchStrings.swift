@@ -1535,4 +1535,12 @@ let frenchStrings: [String: String] = [
         "Données cellulaires",
     "Mobile Data Mode":
         "Mode données cellulaires",
+
+    // Download transfer state and device unlock guidance.
+    "Connecting…": "Connexion…",
+    "Downloading…": "Téléchargement…",
+    "Processing…": "Traitement…",
+    "Total size unknown": "Taille totale inconnue",
+    "Waiting for data…": "En attente de données…",
+    "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.": "Cet appareil n’a pas été déverrouillé récemment. Déverrouillez-le, puis revenez réessayer. Votre fichier de jumelage a été conservé ; aucun nouveau jumelage n’est nécessaire.",
 ]

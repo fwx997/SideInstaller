@@ -1390,4 +1390,12 @@ let turkishStrings: [String: String] = [
         "Mobil veri",
     "Mobile Data Mode":
         "Mobil Veri Modu",
+
+    // Download transfer state and device unlock guidance.
+    "Connecting…": "Bağlanıyor…",
+    "Downloading…": "İndiriliyor…",
+    "Processing…": "İşleniyor…",
+    "Total size unknown": "Toplam boyut bilinmiyor",
+    "Waiting for data…": "Veri bekleniyor…",
+    "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.": "Bu aygıtın kilidi yakın zamanda açılmadı. Kilidi açın, ardından geri dönüp yeniden deneyin. Eşleme dosyanız korundu; yeniden eşlemeye gerek yok.",
 ]

@@ -1494,4 +1494,12 @@ let koreanStrings: [String: String] = [
         "모바일 데이터",
     "Mobile Data Mode":
         "모바일 데이터 모드",
+
+    // Download transfer state and device unlock guidance.
+    "Connecting…": "연결 중…",
+    "Downloading…": "다운로드 중…",
+    "Processing…": "처리 중…",
+    "Total size unknown": "전체 크기 알 수 없음",
+    "Waiting for data…": "데이터 대기 중…",
+    "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.": "이 기기는 최근에 잠금 해제되지 않았습니다. 잠금을 해제한 뒤 돌아와서 다시 시도하세요. 페어링 파일은 보존되었으며 다시 페어링할 필요가 없습니다.",
 ]
