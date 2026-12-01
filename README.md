@@ -58,7 +58,8 @@ anyone to read, audit, or contribute to, so you can see exactly what's running o
 
 - An iPhone or iPad on iOS 27+ (iOS 17.4+ with a pairing file
   made on a computer; from iOS 26.4, a [remote pairing one](#ios-264-to-26x-a-remote-pairing-file))
-- Wi-Fi (first time only)
+- Internet access over Wi-Fi or mobile data (siboot Mobile Data Mode is beta and needs foreground interaction;
+  first-time pairing in Airplane Mode still needs on-device verification)
 - Your Apple account credentials (not collected)
 
 
@@ -66,8 +67,11 @@ anyone to read, audit, or contribute to, so you can see exactly what's running o
 
 [siboot](https://github.com/FrizzleM/siboot) installs SideInstaller from the iPhone itself, signed
 with your own Apple account: no computer and no certificate. It's one command in Open Minis, with
-LocalDevVPN connected; no other app is needed. You need iOS 27 or later, Wi-Fi, Developer Mode on
-and Open Minis 1.16 or later. [sideinstaller.net](https://sideinstaller.net/install.html) shows the
+LocalDevVPN connected; no other app is needed. You need iOS 27 or later, Developer Mode on,
+Open Minis 1.16 or later, and internet access over Wi-Fi or mobile data. siboot 0.22.0 offers
+Mobile Data Mode (beta) when the device refuses the local connection: follow its Airplane Mode
+prompts and keep LocalDevVPN connected. First-time pairing in Airplane Mode still needs
+on-device verification. [sideinstaller.net](https://sideinstaller.net/install.html) shows the
 same steps.
 
 1. **Get the apps.** Install [Open Minis](https://apps.apple.com/app/id6759188481) and
