@@ -47,7 +47,9 @@ env:
 jobs:
   rust:
     name: Rust tests and clippy
-    runs-on: macos-latest
+    # Use the same available macOS pool as the native build. The generic pool
+    # left prior fork checks queued without ever allocating a runner.
+    runs-on: xcode-27
     timeout-minutes: 45
     env:
       # No debug info or incremental files: the tests don't need them, and they

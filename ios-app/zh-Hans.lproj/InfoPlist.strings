@@ -1,0 +1,3 @@
+"NSLocalNetworkUsageDescription" = "SideInstaller 使用本地网络为此设备配对，并连接设备服务以安装应用。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "在你前往“设置”确认配对时，SideInstaller 可借助定位在后台继续运行。";
+"NSLocationWhenInUseUsageDescription" = "在你前往“设置”确认配对时，SideInstaller 可借助定位在后台继续运行。";

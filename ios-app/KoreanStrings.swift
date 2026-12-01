@@ -1514,4 +1514,15 @@ let koreanStrings: [String: String] = [
         "무료 Apple ID의 앱은 7일 동안 사용할 수 있습니다. 갱신하면 7일이 다시 시작됩니다.",
     "Its IPA is gone. Install it again to refresh it.":
         "IPA가 남아 있지 않습니다. 갱신하려면 다시 설치하세요.",
+
+    // MARK: - Signing error details
+    "Couldn't read the certificate list: %@": "인증서 목록을 읽을 수 없습니다: %@",
+    "Listing certificates failed: %@": "인증서 목록을 가져오지 못했습니다: %@",
+    "Revoke failed: %@": "폐기에 실패했습니다: %@",
+    "Couldn't read what the import did: %@": "가져오기 결과를 읽을 수 없습니다: %@",
+    "Couldn't read the App ID list: %@": "App ID 목록을 읽을 수 없습니다: %@",
+    "Listing App IDs failed: %@": "App ID 목록을 가져오지 못했습니다: %@",
+    "Couldn't read Apple's reply: %@": "Apple의 응답을 읽을 수 없습니다: %@",
+    "Enabling entitlements failed: %@": "서명 권한을 활성화하지 못했습니다: %@",
+    "The account configuration is empty.": "계정 설정이 비어 있습니다.",
 ]

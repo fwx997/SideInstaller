@@ -1551,4 +1551,15 @@ let spanishStrings: [String: String] = [
         "Las apps de un Apple ID gratuito duran siete días. Al renovar una, sus siete días empiezan de nuevo.",
     "Its IPA is gone. Install it again to refresh it.":
         "Su IPA ya no está. Vuelve a instalarla para renovarla.",
+
+    // MARK: - Signing error details
+    "Couldn't read the certificate list: %@": "No se pudo leer la lista de certificados: %@",
+    "Listing certificates failed: %@": "No se pudo obtener la lista de certificados: %@",
+    "Revoke failed: %@": "No se pudo revocar: %@",
+    "Couldn't read what the import did: %@": "No se pudo leer el resultado de la importación: %@",
+    "Couldn't read the App ID list: %@": "No se pudo leer la lista de App ID: %@",
+    "Listing App IDs failed: %@": "No se pudo obtener la lista de App ID: %@",
+    "Couldn't read Apple's reply: %@": "No se pudo leer la respuesta de Apple: %@",
+    "Enabling entitlements failed: %@": "No se pudieron activar los permisos de firma: %@",
+    "The account configuration is empty.": "La configuración de la cuenta está vacía.",
 ]

@@ -1512,4 +1512,15 @@ let japaneseStrings: [String: String] = [
         "無料の Apple ID のアプリは7日間使えます。更新すると、7日間が数え直されます。",
     "Its IPA is gone. Install it again to refresh it.":
         "IPA が残っていません。更新するには、もう一度インストールしてください。",
+
+    // MARK: - Signing error details
+    "Couldn't read the certificate list: %@": "証明書の一覧を読み込めませんでした：%@",
+    "Listing certificates failed: %@": "証明書の一覧の取得に失敗しました：%@",
+    "Revoke failed: %@": "失効に失敗しました：%@",
+    "Couldn't read what the import did: %@": "読み込み結果を確認できませんでした：%@",
+    "Couldn't read the App ID list: %@": "App ID の一覧を読み込めませんでした：%@",
+    "Listing App IDs failed: %@": "App ID の一覧の取得に失敗しました：%@",
+    "Couldn't read Apple's reply: %@": "Apple の応答を読み取れませんでした：%@",
+    "Enabling entitlements failed: %@": "署名の権限を有効にできませんでした：%@",
+    "The account configuration is empty.": "アカウントの設定が空です。",
 ]

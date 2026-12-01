@@ -1410,4 +1410,15 @@ let turkishStrings: [String: String] = [
         "Ücretsiz bir Apple kimliğindeki uygulamalar yedi gün çalışır. Birini yenilemek yedi gününü yeniden başlatır.",
     "Its IPA is gone. Install it again to refresh it.":
         "IPA'sı artık yok. Yenilemek için yeniden yükleyin.",
+
+    // MARK: - Signing error details
+    "Couldn't read the certificate list: %@": "Sertifika listesi okunamadı: %@",
+    "Listing certificates failed: %@": "Sertifika listesi alınamadı: %@",
+    "Revoke failed: %@": "İptal edilemedi: %@",
+    "Couldn't read what the import did: %@": "İçe aktarma sonucu okunamadı: %@",
+    "Couldn't read the App ID list: %@": "App ID listesi okunamadı: %@",
+    "Listing App IDs failed: %@": "App ID listesi alınamadı: %@",
+    "Couldn't read Apple's reply: %@": "Apple’ın yanıtı okunamadı: %@",
+    "Enabling entitlements failed: %@": "İmzalama yetkileri etkinleştirilemedi: %@",
+    "The account configuration is empty.": "Hesap yapılandırması boş.",
 ]

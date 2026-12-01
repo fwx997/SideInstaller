@@ -520,8 +520,8 @@ let chineseStrings: [String: String] = [
 
     // MARK: - Side by Side tool
 
-    // The tool's name is left in English everywhere, as SideStore's is.
-    "Side by Side": "Side by Side",
+    // Keep the translated tool name consistent with its instructions below.
+    "Side by Side": "跨设备安装",
     "Pair with their iPhone": "与对方的 iPhone 配对",
     "Install on their iPhone": "安装到对方的 iPhone",
     "The iPhone that paired was this one. Pair from their iPhone's Settings instead. To install on this iPhone, use the Install tab.":
@@ -589,7 +589,7 @@ let chineseStrings: [String: String] = [
     "Their iPhone already has three apps signed with a free Apple ID, the most iOS allows, counting expired ones. They need to delete one, then you can try again.":
         "对方的 iPhone 上已有三个用免费 Apple ID 签名的 App（已过期的也算），这是 iOS 允许的上限。请对方先删除一个，然后再试。",
     "%@ is on their iPhone, but its pairing file couldn't be added (%@). Run Side by Side again, or import a pairing file in %@.":
-        "%@ 已在对方的 iPhone 上，但无法放入它的配对文件（%@）。请再运行一次 Side by Side，或在 %@ 中导入配对文件。",
+        "%@ 已在对方的 iPhone 上，但无法放入它的配对文件（%@）。请再运行一次“跨设备安装”，或在 %@ 中导入配对文件。",
     "Get started": "开始",
     "What should go on their iPhone?": "要在对方的 iPhone 上安装什么？",
     "Pick one. You can come back for another one later.": "选择一个。之后可以回来再装另一个。",
@@ -708,7 +708,7 @@ let chineseStrings: [String: String] = [
     // MARK: - Release channels & downloads
 
     "Stable": "稳定版",
-    "Nightly": "Nightly",
+    "Nightly": "每日构建",
 
     // Version picker (Advanced)
 
@@ -1244,7 +1244,7 @@ let chineseStrings: [String: String] = [
     "Open SideInstaller. Its pairing file is already in place.": "打开 SideInstaller。它的配对文件已经放好了。",
     "Open SideInstaller and import a pairing file made on a computer.": "打开 SideInstaller，导入用电脑制作的配对文件。",
     "%@ is an address this iPhone already holds. Side by Side installs onto someone else's iPhone, so use theirs. To install on this one, use the Install tab.":
-        "%@ 是这台 iPhone 自己的地址。Side by Side 用于安装到别人的 iPhone 上，请填对方的地址。要安装到这台设备，请使用“安装”标签页。",
+        "%@ 是这台 iPhone 自己的地址。“跨设备安装”用于安装到别人的 iPhone 上，请填对方的地址。要安装到这台设备，请使用“安装”标签页。",
     "Their iPhone runs iOS %@. From iOS 26.4 on, %@ can't use the pairing their iPhone gives over Wi-Fi. iOS 27 pairs from its own Settings instead, which works: update their iPhone, then try again and answer No when asked for its IP.":
         "对方的 iPhone 运行 iOS %@。从 iOS 26.4 起，%@ 无法使用对方 iPhone 通过 Wi-Fi 给出的配对。iOS 27 改为在自己的设置中配对，这样可行：请先更新对方的 iPhone，再重试，并在询问 IP 时选择“否”。",
 
@@ -1501,4 +1501,15 @@ let chineseStrings: [String: String] = [
         "免费 Apple ID 的应用可用七天。续签后，七天重新开始计算。",
     "Its IPA is gone. Install it again to refresh it.":
         "它的 IPA 已不在了。重新安装后才能续签。",
+
+    // MARK: - Signing error details
+    "Couldn't read the certificate list: %@": "无法读取证书列表：%@",
+    "Listing certificates failed: %@": "获取证书列表失败：%@",
+    "Revoke failed: %@": "吊销失败：%@",
+    "Couldn't read what the import did: %@": "无法读取导入结果：%@",
+    "Couldn't read the App ID list: %@": "无法读取 App ID 列表：%@",
+    "Listing App IDs failed: %@": "获取 App ID 列表失败：%@",
+    "Couldn't read Apple's reply: %@": "无法读取 Apple 的响应：%@",
+    "Enabling entitlements failed: %@": "启用签名权限失败：%@",
+    "The account configuration is empty.": "账号配置为空。",
 ]

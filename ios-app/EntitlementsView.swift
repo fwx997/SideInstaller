@@ -364,7 +364,7 @@ final class EntitlementsManager: ObservableObject {
     // MARK: FFI
 
     private func performList() throws -> [AppIdentifier] {
-        guard let session = self.session else { throw EngineError.message("Not signed in.") }
+        guard let session = self.session else { throw EngineError.message(L("Not signed in.")) }
         var json: UnsafeMutablePointer<CChar>?
         var error: UnsafeMutablePointer<CChar>?
         let rc = si_appid_list(session, &json, &error)
@@ -374,17 +374,17 @@ final class EntitlementsManager: ObservableObject {
             do {
                 return try JSONDecoder().decode([AppIdentifier].self, from: Data(s.utf8))
             } catch {
-                throw EngineError.message("Couldn't read the App ID list: \(error)")
+                throw EngineError.message(L("Couldn't read the App ID list: %@", String(describing: error)))
             }
         } else {
             let msg = error.map { String(cString: $0) } ?? "rc=\(rc)"
             error.map { si_string_free($0) }
-            throw EngineError.message("Listing App IDs failed: \(msg)")
+            throw EngineError.message(L("Listing App IDs failed: %@", msg))
         }
     }
 
     private func performEnable(appIdId: String, ids: [String]) throws -> [EntitlementOutcome] {
-        guard let session = self.session else { throw EngineError.message("Not signed in.") }
+        guard let session = self.session else { throw EngineError.message(L("Not signed in.")) }
         var json: UnsafeMutablePointer<CChar>?
         var error: UnsafeMutablePointer<CChar>?
         let rc = si_appid_enable(session, appIdId, ids.joined(separator: ","), &json, &error)
@@ -394,12 +394,12 @@ final class EntitlementsManager: ObservableObject {
             do {
                 return try JSONDecoder().decode([EntitlementOutcome].self, from: Data(s.utf8))
             } catch {
-                throw EngineError.message("Couldn't read Apple's reply: \(error)")
+                throw EngineError.message(L("Couldn't read Apple's reply: %@", String(describing: error)))
             }
         } else {
             let msg = error.map { String(cString: $0) } ?? "rc=\(rc)"
             error.map { si_string_free($0) }
-            throw EngineError.message("Enabling entitlements failed: \(msg)")
+            throw EngineError.message(L("Enabling entitlements failed: %@", msg))
         }
     }
 

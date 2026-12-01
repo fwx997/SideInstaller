@@ -244,12 +244,12 @@ private struct TermsPage: View {
             .buttonStyle(.plain, sound: accepted ? .fall : .rise)
             // A tickbox to assistive tech, with an on/off value, not a button.
             .accessibilityRepresentation {
-                Toggle(L("I have accepted the") + " TOS",
+                Toggle(L("I have accepted the") + " " + L("Terms"),
                        isOn: $accepted.animation(.smooth(duration: 0.2)))
             }
 
             Link(destination: URL(string: "https://sideinstaller.net/terms.html")!) {
-                Text("TOS")
+                Text(L("Terms"))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Theme.accent)
                     .underline()

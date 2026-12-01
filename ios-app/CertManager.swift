@@ -549,7 +549,7 @@ final class CertManager: ObservableObject {
     // MARK: - List / revoke FFI
 
     private func performList() throws -> [DevCert] {
-        guard let session = self.session else { throw EngineError.message("Not signed in.") }
+        guard let session = self.session else { throw EngineError.message(L("Not signed in.")) }
         var json: UnsafeMutablePointer<CChar>?
         var error: UnsafeMutablePointer<CChar>?
         let rc = si_cert_list(session, &json, &error)
@@ -559,23 +559,23 @@ final class CertManager: ObservableObject {
             do {
                 return try JSONDecoder().decode([DevCert].self, from: Data(s.utf8))
             } catch {
-                throw EngineError.message("Couldn't read the certificate list: \(error)")
+                throw EngineError.message(L("Couldn't read the certificate list: %@", String(describing: error)))
             }
         } else {
             let msg = error.map { String(cString: $0) } ?? "rc=\(rc)"
             error.map { si_string_free($0) }
-            throw EngineError.message("Listing certificates failed: \(msg)")
+            throw EngineError.message(L("Listing certificates failed: %@", msg))
         }
     }
 
     private func performRevoke(serial: String) throws {
-        guard let session = self.session else { throw EngineError.message("Not signed in.") }
+        guard let session = self.session else { throw EngineError.message(L("Not signed in.")) }
         var error: UnsafeMutablePointer<CChar>?
         let rc = si_cert_revoke(session, serial, &error)
         if rc != 0 {
             let msg = error.map { String(cString: $0) } ?? "rc=\(rc)"
             error.map { si_string_free($0) }
-            throw EngineError.message("Revoke failed: \(msg)")
+            throw EngineError.message(L("Revoke failed: %@", msg))
         }
     }
 
@@ -583,7 +583,7 @@ final class CertManager: ObservableObject {
     private static let exportNotSigning: Int32 = 3
 
     private func performExport(serial: String, password: String, to file: URL) throws {
-        guard let session = self.session else { throw EngineError.message("Not signed in.") }
+        guard let session = self.session else { throw EngineError.message(L("Not signed in.")) }
         var error: UnsafeMutablePointer<CChar>?
         let rc = si_cert_export(session, serial, password, file.path, &error)
         if rc == 0 { return }
@@ -604,7 +604,7 @@ final class CertManager: ObservableObject {
     private struct ImportNotOnTeam: Error {}
 
     private func performImport(p12: Data, password: String) throws -> CertImportResult {
-        guard let session = self.session else { throw EngineError.message("Not signed in.") }
+        guard let session = self.session else { throw EngineError.message(L("Not signed in.")) }
         var json: UnsafeMutablePointer<CChar>?
         var error: UnsafeMutablePointer<CChar>?
         let rc = p12.withUnsafeBytes { bytes in
@@ -617,7 +617,7 @@ final class CertManager: ObservableObject {
             do {
                 return try JSONDecoder().decode(CertImportResult.self, from: Data(s.utf8))
             } catch {
-                throw EngineError.message("Couldn't read what the import did: \(error)")
+                throw EngineError.message(L("Couldn't read what the import did: %@", String(describing: error)))
             }
         }
         let msg = error.map { String(cString: $0) } ?? "rc=\(rc)"

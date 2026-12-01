@@ -1,0 +1,11 @@
+"Spoof my location to ${place} with ${applicationName}" = "用${applicationName}将位置模拟为${place}";
+"Set my ${applicationName} location to ${place}" = "将${applicationName}的位置设为${place}";
+"Spoof my location with ${applicationName}" = "用${applicationName}模拟位置";
+"Reset my location with ${applicationName}" = "用${applicationName}恢复真实位置";
+"Stop spoofing my location with ${applicationName}" = "用${applicationName}停止位置模拟";
+"Stop the route in ${applicationName}" = "停止${applicationName}中的路线";
+"Where is my ${applicationName} location" = "获取${applicationName}的模拟位置";
+"Refresh my apps with ${applicationName}" = "用${applicationName}续签应用";
+"Refresh my sideloaded apps with ${applicationName}" = "用${applicationName}续签侧载应用";
+"Install ${app} with ${applicationName}" = "用${applicationName}安装${app}";
+"Connect LocalDevVPN with ${applicationName}" = "用${applicationName}连接 LocalDevVPN";

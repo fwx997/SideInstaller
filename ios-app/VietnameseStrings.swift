@@ -1546,4 +1546,15 @@ let vietnameseStrings: [String: String] = [
         "Ứng dụng trên Apple ID miễn phí dùng được bảy ngày. Gia hạn một ứng dụng sẽ tính lại bảy ngày từ đầu.",
     "Its IPA is gone. Install it again to refresh it.":
         "Tệp IPA của ứng dụng này không còn nữa. Hãy cài lại để gia hạn.",
+
+    // MARK: - Signing error details
+    "Couldn't read the certificate list: %@": "Không thể đọc danh sách chứng chỉ: %@",
+    "Listing certificates failed: %@": "Không thể lấy danh sách chứng chỉ: %@",
+    "Revoke failed: %@": "Thu hồi không thành công: %@",
+    "Couldn't read what the import did: %@": "Không thể đọc kết quả nhập: %@",
+    "Couldn't read the App ID list: %@": "Không thể đọc danh sách App ID: %@",
+    "Listing App IDs failed: %@": "Không thể lấy danh sách App ID: %@",
+    "Couldn't read Apple's reply: %@": "Không thể đọc phản hồi của Apple: %@",
+    "Enabling entitlements failed: %@": "Không thể bật quyền ký ứng dụng: %@",
+    "The account configuration is empty.": "Cấu hình tài khoản trống.",
 ]

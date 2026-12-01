@@ -2747,7 +2747,7 @@ final class Engine {
         }
         let payload = json.map { String(cString: $0) } ?? ""
         json.map { si_string_free($0) }
-        guard !payload.isEmpty else { throw EngineError.message("empty account config") }
+        guard !payload.isEmpty else { throw EngineError.message(L("The account configuration is empty.")) }
         return payload
     }
 
