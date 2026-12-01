@@ -15,6 +15,10 @@ import tempfile
 
 LINKEDIT_DATA = {0x1E, 0x26, 0x29, 0x2E, 0x80000033, 0x80000034}
 ZERO_FILL = {1, 0xC, 0x12}
+# Apple's cctools/misc/strip.c inserts this N_OPT stab at index zero when
+# stripping removes every local symbol but an indirect-symbol table remains.
+# See its hack_5614542 block and include/mach-o/stab.h (N_OPT = 0x3c).
+STRIP_COMPATIBILITY_SYMBOL = (b"radr://5614542", 0x3C, 0, 0, 0x05614542)
 
 
 def digest(data):
@@ -134,6 +138,20 @@ def snapshot(data):
     return invariant, external, local
 
 
+def symbol_details(counter):
+    return [{"name": symbol[0].decode("utf-8", errors="replace")[:240],
+             "type": hex(symbol[1]), "section": symbol[2], "description": hex(symbol[3]),
+             "value": hex(symbol[4]), "count": count} for symbol, count in counter.most_common(16)]
+
+
+def compatibility_symbol_added(original, after, added, kept_local):
+    expected = Counter({STRIP_COMPATIBILITY_SYMBOL: 1})
+    if added != expected or kept_local != expected or not any(original["indirect"]):
+        return False
+    _, load_commands = commands(after)
+    return symbols(after, load_commands)[0] == STRIP_COMPATIBILITY_SYMBOL
+
+
 def verify(before, after):
     original, external, local = snapshot(before)
     revised, kept_external, kept_local = snapshot(after)
@@ -142,13 +160,16 @@ def verify(before, after):
         raise ValueError("Stripping changed runtime data: " + ", ".join(changed))
     if external != kept_external:
         raise ValueError("Stripping changed an exported or undefined symbol")
-    if kept_local - local:
-        raise ValueError("Stripping added or changed a local symbol")
+    added = kept_local - local
+    compatible = compatibility_symbol_added(original, after, added, kept_local)
+    if added and not compatible:
+        raise ValueError("Stripping added or changed a local symbol: " + json.dumps(symbol_details(added)))
     if len(after) > len(before):
         raise ValueError("Stripping increased the executable size")
     return {"before_bytes": len(before), "after_bytes": len(after), "saved_bytes": len(before) - len(after),
             "before_sha256": digest(before), "after_sha256": digest(after),
             "local_symbols_before": sum(local.values()), "local_symbols_after": sum(kept_local.values()),
+            "compatibility_symbol_added": compatible,
             "external_symbols_preserved": sum(external.values()),
             "runtime_sections_preserved": len(original["sections"]), "loader_invariants_preserved": True}
 
@@ -164,12 +185,35 @@ def executable(bundle):
     return binary
 
 
-def strip_binary(binary):
+def save_diagnostics(directory, before, after, error):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "before.macho").write_bytes(before)
+    (directory / "after.macho").write_bytes(after)
+    report = {"error": str(error), "before_sha256": digest(before), "after_sha256": digest(after)}
+    try:
+        _, _, original_local = snapshot(before)
+        _, _, stripped_local = snapshot(after)
+        report["added_local_symbols"] = symbol_details(stripped_local - original_local)
+        report["local_symbols_before"] = sum(original_local.values())
+        report["local_symbols_after"] = sum(stripped_local.values())
+    except (ValueError, struct.error) as diagnostic_error:
+        report["symbol_read_error"] = str(diagnostic_error)
+    (directory / "verification-failure.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print("Saved stripping failure evidence: " + str(directory), flush=True)
+
+
+def strip_binary(binary, diagnostics=None):
     before = binary.read_bytes()
     with tempfile.TemporaryDirectory(prefix=".strip-release-", dir=binary.parent) as temporary:
         stripped = Path(temporary) / binary.name
         subprocess.run(["xcrun", "strip", "-x", "-o", str(stripped), str(binary)], check=True)
-        result = verify(before, stripped.read_bytes())
+        after = stripped.read_bytes()
+        try:
+            result = verify(before, after)
+        except (ValueError, struct.error) as error:
+            if diagnostics is not None:
+                save_diagnostics(diagnostics, before, after, error)
+            raise
         shutil.copymode(binary, stripped)
         stripped.replace(binary)
     return result
@@ -179,17 +223,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
     parser.add_argument("--receipt", required=True, type=Path)
+    parser.add_argument("--diagnostics", type=Path, help="Save failed before/after images (default: beside receipt)")
     args = parser.parse_args()
     app = args.app.resolve(strict=True)
     if app.suffix != ".app" or app.parent.name != "Payload":
         raise ValueError("Only a staged Payload/*.app may be stripped")
     bundles = [app, *sorted(app.glob("PlugIns/*.appex")), *sorted(app.glob("Extensions/*.appex"))]
     records = []
+    diagnostics = args.diagnostics or args.receipt.parent / "strip-diagnostics"
     for bundle in bundles:
         if bundle.is_symlink() or not bundle.resolve().is_relative_to(app):
             raise ValueError("An extension escaped the staged app")
         binary = executable(bundle)
-        records.append({"path": str(binary.relative_to(app.parent)), **strip_binary(binary)})
+        relative = binary.relative_to(app.parent)
+        records.append({"path": str(relative), **strip_binary(binary, diagnostics / relative)})
     receipt = {"tool": "xcrun strip -x", "files": records,
                "saved_bytes": sum(record["saved_bytes"] for record in records)}
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
