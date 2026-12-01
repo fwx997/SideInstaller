@@ -1398,4 +1398,16 @@ let turkishStrings: [String: String] = [
     "Total size unknown": "Toplam boyut bilinmiyor",
     "Waiting for data…": "Veri bekleniyor…",
     "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.": "Bu aygıtın kilidi yakın zamanda açılmadı. Kilidi açın, ardından geri dönüp yeniden deneyin. Eşleme dosyanız korundu; yeniden eşlemeye gerek yok.",
+
+    // My apps: the apps SideInstaller installed.
+    "My apps":
+        "Uygulamalarım",
+    "No apps yet":
+        "Henüz uygulama yok",
+    "Apps SideInstaller installs show up here, with how long they have left.":
+        "SideInstaller'ın yüklediği uygulamalar kalan süreleriyle birlikte burada görünür.",
+    "Apps on a free Apple ID last seven days. Refreshing one starts its seven days again.":
+        "Ücretsiz bir Apple kimliğindeki uygulamalar yedi gün çalışır. Birini yenilemek yedi gününü yeniden başlatır.",
+    "Its IPA is gone. Install it again to refresh it.":
+        "IPA'sı artık yok. Yenilemek için yeniden yükleyin.",
 ]

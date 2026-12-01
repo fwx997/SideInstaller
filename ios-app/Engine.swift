@@ -2308,6 +2308,10 @@ final class Engine {
             throw EngineError.appLimit
         }
         installProgress = 1
+        // So My apps can tell it from apps other tools installed.
+        if let installed = signedAppBundleID() {
+            InstalledAppsLedger.record(installed)
+        }
         setStep(.install, .done)
     }
 

@@ -1534,4 +1534,16 @@ let vietnameseStrings: [String: String] = [
     "Total size unknown": "Chưa rõ tổng dung lượng",
     "Waiting for data…": "Đang chờ dữ liệu…",
     "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.": "Thiết bị này gần đây chưa được mở khóa. Hãy mở khóa, sau đó quay lại và thử lại. Tệp ghép đôi đã được giữ lại; không cần ghép đôi lại.",
+
+    // My apps: the apps SideInstaller installed.
+    "My apps":
+        "Ứng dụng của tôi",
+    "No apps yet":
+        "Chưa có ứng dụng nào",
+    "Apps SideInstaller installs show up here, with how long they have left.":
+        "Các ứng dụng do SideInstaller cài đặt sẽ hiện ở đây, kèm thời gian còn lại.",
+    "Apps on a free Apple ID last seven days. Refreshing one starts its seven days again.":
+        "Ứng dụng trên Apple ID miễn phí dùng được bảy ngày. Gia hạn một ứng dụng sẽ tính lại bảy ngày từ đầu.",
+    "Its IPA is gone. Install it again to refresh it.":
+        "Tệp IPA của ứng dụng này không còn nữa. Hãy cài lại để gia hạn.",
 ]

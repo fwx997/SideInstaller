@@ -1543,4 +1543,16 @@ let frenchStrings: [String: String] = [
     "Total size unknown": "Taille totale inconnue",
     "Waiting for data…": "En attente de données…",
     "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.": "Cet appareil n’a pas été déverrouillé récemment. Déverrouillez-le, puis revenez réessayer. Votre fichier de jumelage a été conservé ; aucun nouveau jumelage n’est nécessaire.",
+
+    // My apps: the apps SideInstaller installed.
+    "My apps":
+        "Mes apps",
+    "No apps yet":
+        "Aucune app pour l'instant",
+    "Apps SideInstaller installs show up here, with how long they have left.":
+        "Les apps installées par SideInstaller apparaissent ici, avec le temps qu'il leur reste.",
+    "Apps on a free Apple ID last seven days. Refreshing one starts its seven days again.":
+        "Les apps d'un Apple ID gratuit durent sept jours. En renouveler une fait repartir ses sept jours.",
+    "Its IPA is gone. Install it again to refresh it.":
+        "Son IPA n'est plus là. Réinstallez-la pour la renouveler.",
 ]

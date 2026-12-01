@@ -1502,4 +1502,16 @@ let koreanStrings: [String: String] = [
     "Total size unknown": "전체 크기 알 수 없음",
     "Waiting for data…": "데이터 대기 중…",
     "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.": "이 기기는 최근에 잠금 해제되지 않았습니다. 잠금을 해제한 뒤 돌아와서 다시 시도하세요. 페어링 파일은 보존되었으며 다시 페어링할 필요가 없습니다.",
+
+    // My apps: the apps SideInstaller installed.
+    "My apps":
+        "내 앱",
+    "No apps yet":
+        "아직 앱이 없습니다",
+    "Apps SideInstaller installs show up here, with how long they have left.":
+        "SideInstaller로 설치한 앱이 남은 기간과 함께 여기에 표시됩니다.",
+    "Apps on a free Apple ID last seven days. Refreshing one starts its seven days again.":
+        "무료 Apple ID의 앱은 7일 동안 사용할 수 있습니다. 갱신하면 7일이 다시 시작됩니다.",
+    "Its IPA is gone. Install it again to refresh it.":
+        "IPA가 남아 있지 않습니다. 갱신하려면 다시 설치하세요.",
 ]

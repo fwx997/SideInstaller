@@ -1500,4 +1500,16 @@ let japaneseStrings: [String: String] = [
     "Total size unknown": "合計サイズ不明",
     "Waiting for data…": "データを待機中…",
     "This device has not been unlocked recently. Unlock it, then return and try again. Your pairing file has been kept; there is no need to pair again.": "このデバイスは最近ロック解除されていません。ロックを解除してから戻り、もう一度お試しください。ペアリングファイルは保持されています。再ペアリングは不要です。",
+
+    // My apps: the apps SideInstaller installed.
+    "My apps":
+        "マイアプリ",
+    "No apps yet":
+        "まだアプリがありません",
+    "Apps SideInstaller installs show up here, with how long they have left.":
+        "SideInstaller でインストールしたアプリが、残りの期間とともにここに表示されます。",
+    "Apps on a free Apple ID last seven days. Refreshing one starts its seven days again.":
+        "無料の Apple ID のアプリは7日間使えます。更新すると、7日間が数え直されます。",
+    "Its IPA is gone. Install it again to refresh it.":
+        "IPA が残っていません。更新するには、もう一度インストールしてください。",
 ]

@@ -139,6 +139,8 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/Payload" "$(dirname "$OUTPUT")"
 ditto "$app" "$stage/Payload/SideInstaller.app"
+python3 "$ROOT/scripts/test_strip_release.py" -q
+python3 "$ROOT/scripts/strip-release.py" "$stage/Payload/SideInstaller.app" --receipt "$ROOT/build/strip-release.json"
 find "$stage" -name .DS_Store -delete
 rm -f "$OUTPUT" # zip would add to an existing archive instead of replacing it
 (cd "$stage" && zip -qryX "$OUTPUT" Payload)
