@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+from importlib.metadata import version
 import io
 import json
 import os
@@ -78,7 +79,8 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     report = {"source_commit": run("git", "rev-parse", "HEAD"),
               "rustc": run("rustc", "--version", "--verbose"),
-              "cargo_zigbuild": run("cargo", "zigbuild", "--version"),
+              "cargo_zigbuild": version("cargo-zigbuild"),
+              "zig": version("ziglang"),
               "profile": {"opt_level": 3, "lto": "thin", "strip": True},
               "lock_sha256": hashlib.sha256((ROOT / "bootstrap/Cargo.lock").read_bytes()).hexdigest(),
               "measurements": []}
