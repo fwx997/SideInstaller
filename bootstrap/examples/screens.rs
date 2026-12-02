@@ -38,6 +38,8 @@ mod team;
 mod ui;
 #[path = "../src/web.rs"]
 mod web;
+#[path = "../src/zh.rs"]
+mod zh;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;

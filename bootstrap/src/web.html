@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -168,9 +168,9 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
 <main>
   <header class="top">
     <div class="brand"><span class="badge">siboot</span><span class="version" id="version"></span></div>
-    <button type="button" class="stop" id="stop" hidden>Stop</button>
+    <button type="button" class="stop" id="stop" hidden>停止</button>
   </header>
-  <h1 class="tagline" id="tagline">Connecting to siboot…</h1>
+  <h1 class="tagline" id="tagline">正在连接 siboot…</h1>
   <p class="keep" id="keep" hidden></p>
   <p class="banner" id="banner" role="status" hidden></p>
   <ol class="steps" id="steps" aria-live="polite"></ol>
@@ -178,8 +178,8 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
   <ul class="items after" id="after"></ul>
   <form class="ask" id="ask" hidden novalidate></form>
   <footer>
-    <label class="details-toggle"><input type="checkbox" id="details">Show details</label>
-    <span>A project by Frizzle</span>
+    <label class="details-toggle"><input type="checkbox" id="details">显示详细信息</label>
+    <span>Frizzle 制作</span>
   </footer>
 </main>
 <script>
@@ -318,11 +318,11 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     s.fill.style.width = percent + "%";
     s.track.setAttribute("aria-valuenow", String(percent));
     let text = e.bytes
-      ? cap(e.label) + " " + mb(e.done) + " of " + mb(e.total) + " MB"
+      ? cap(e.label) + " " + mb(e.done) + " / " + mb(e.total) + " MB"
       : cap(e.label) + " " + percent + "%";
     const took = e.at - bar.at, moved = e.done - bar.done;
     if (e.bytes && took > 2000 && moved > 0 && e.done < e.total) {
-      text += " · " + clock(((e.total - e.done) * took) / moved) + " left";
+      text += " · 剩余 " + clock(((e.total - e.done) * took) / moved);
     }
     s.ptext.textContent = text;
   }
@@ -343,7 +343,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     const code = String(e.code || "");
     pinEl = make("section", "pin");
     pinEl.setAttribute("role", "status");
-    pinEl.append(make("h2", "pin-title", e.title || "Code"));
+    pinEl.append(make("h2", "pin-title", e.title || "验证码"));
     const digits = make("div", "pin-digits");
     digits.setAttribute("aria-label", code.split("").join(" "));
     for (const d of code) {
@@ -410,7 +410,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     }
     if (cause) {
       const more = make("details", "cause");
-      more.append(make("summary", null, "Details"), make("p", null, cause));
+      more.append(make("summary", null, "详细信息"), make("p", null, cause));
       outcomeEl.append(more);
     }
     outcomeEl.hidden = false;
@@ -429,8 +429,8 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     if (asking) answered(asking.id);
     pinEnd();
     guideEnd();
-    if (active >= 0) settle("failed", "stopped after " + clock(now() - steps[active].startedAt));
-    outcome("bad", "✕ Stopped", e.took || "", [e.advice], e.cause || "");
+    if (active >= 0) settle("failed", "运行 " + clock(now() - steps[active].startedAt) + " 后停止");
+    outcome("bad", "✕ 已停止", e.took || "", [e.advice], e.cause || "");
   }
 
   function end() {
@@ -440,7 +440,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     guideEnd();
     stopEl.hidden = true;
     if (source) source.close();
-    banner("siboot is done. You can close this page.", "", "done");
+    banner("siboot 已结束，可以关闭此页面。", "", "done");
   }
 
   // ---------------------------------------------------------- questions
@@ -476,7 +476,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
       if (e.kind === "secret") {
         input.type = "password";
         input.autocomplete = "current-password";
-      } else if (/^e-?mail$/i.test(e.label || "")) {
+      } else if (/^(?:e-?mail|邮箱|电子邮箱|电子邮件)$/i.test(e.label || "")) {
         input.type = "email";
         input.autocomplete = "username";
       } else {
@@ -496,8 +496,8 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
         if (!input.value.trim() && e.kind !== "line") return input.focus();
         send({ value: input.value });
       };
-      actions.append(button("Continue", "primary", "submit"));
-      actions.append(button("Cancel", "quiet", "button", () => send({ cancel: true })));
+      actions.append(button("继续", "primary", "submit"));
+      actions.append(button("取消", "quiet", "button", () => send({ cancel: true })));
     } else if (e.kind === "code") {
       const code = make("label", "code");
       const boxes = make("span", "boxes");
@@ -506,7 +506,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
       const input = make("input", "code-input");
       input.inputMode = "numeric";
       input.autocomplete = "one-time-code";
-      input.setAttribute("aria-label", e.label || "Code");
+      input.setAttribute("aria-label", e.label || "验证码");
       const draw = () => {
         const typed = input.value;
         [...boxes.children].forEach((box, i) => {
@@ -530,8 +530,8 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
         ev.preventDefault();
         if (input.value.length === 6) send({ value: input.value });
       };
-      if (e.more) actions.append(button("Other ways", "secondary", "button", () => send({ more: true })));
-      actions.append(button("Cancel", "quiet", "button", () => send({ cancel: true })));
+      if (e.more) actions.append(button("其他验证方式", "secondary", "button", () => send({ more: true })));
+      actions.append(button("取消", "quiet", "button", () => send({ cancel: true })));
       focus = input;
     } else if (e.kind === "ready") {
       const list = make("ol", "ready-steps");
@@ -542,11 +542,11 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
         for (const note of e.notes) notes.append(make("li", "ready-note", note));
         askEl.append(notes);
       }
-      actions.append(button(e.button || "Start", "primary", "button", () => send({ go: true })));
-      actions.append(button("Cancel", "quiet", "button", () => send({ cancel: true })));
+      actions.append(button(e.button || "开始", "primary", "button", () => send({ go: true })));
+      actions.append(button("取消", "quiet", "button", () => send({ cancel: true })));
     } else if (e.kind === "confirm") {
-      actions.append(button("Yes", e.default ? "primary" : "secondary", "button", () => send({ yes: true })));
-      actions.append(button("No", e.default ? "secondary" : "primary", "button", () => send({ yes: false })));
+      actions.append(button("是", e.default ? "primary" : "secondary", "button", () => send({ yes: true })));
+      actions.append(button("否", e.default ? "secondary" : "primary", "button", () => send({ yes: false })));
     } else if (e.kind === "choose") {
       const list = make("ol", "choices");
       e.options.forEach((option, i) => {
@@ -555,7 +555,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
         list.append(li);
       });
       askEl.append(list);
-      actions.append(button("Back", "quiet", "button", () => send({ cancel: true })));
+      actions.append(button("返回", "quiet", "button", () => send({ cancel: true })));
     }
 
     askEl.append(actions);
@@ -595,7 +595,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     } catch (err) {
       if (asking && asking.id === id) {
         busy(false);
-        banner("Couldn't reach siboot. It runs in Minis's terminal: is Minis still open?", "warn", "unsent");
+        banner("无法连接 siboot。请确认 Open Minis 仍处于打开状态，安装器在其终端中运行。", "warn", "unsent");
       }
     }
   }
@@ -653,8 +653,8 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     if (ended) return;
     if (Date.now() - lastHeard > 15000) {
       banner(heard
-        ? "siboot isn't answering. It runs in Minis's terminal, and iOS pauses Minis when you leave it: go back to Minis to carry on."
-        : "Can't reach siboot. Open this page from siboot in Minis's terminal.", "warn", "quiet");
+        ? "siboot 暂未响应，iOS 可能已暂停后台的 Open Minis。请返回 Open Minis 继续。"
+        : "无法连接 siboot。请从 Open Minis 终端里的 siboot 打开此页面。", "warn", "quiet");
     } else if (bannerWhy === "quiet") {
       banner("");
     }
@@ -665,18 +665,18 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
   stopEl.addEventListener("click", async () => {
     if (Date.now() - armed > 3000) {
       armed = Date.now();
-      stopEl.textContent = "Tap again to stop";
+      stopEl.textContent = "再次点击以停止";
       stopEl.classList.add("armed");
       setTimeout(() => {
         if (Date.now() - armed >= 3000 && !stopEl.disabled) {
-          stopEl.textContent = "Stop";
+          stopEl.textContent = "停止";
           stopEl.classList.remove("armed");
         }
       }, 3100);
       return;
     }
     stopEl.disabled = true;
-    stopEl.textContent = "Stopping…";
+    stopEl.textContent = "正在停止…";
     try {
       await fetch("stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     } catch (err) {}

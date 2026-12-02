@@ -83,6 +83,26 @@ pub fn unreachable_note(f: Fail) -> Fail {
     Fail { advice, ..f }
 }
 
+/// Where `siboot developer-mode` stops when LocalDevVPN reaches the iPhone
+/// but nothing on it answers as its pairing service.
+const NO_PAIRING_SERVICE: &str = "Nothing on this iPhone answers as its pairing service, so \
+     siboot can't reach it to change Developer Mode. That's what an iPhone that has never been \
+     paired does, and pairing happens under Settings › Privacy & Security › Developer Mode. If \
+     Developer Mode is there, turn it on there, then run siboot (without developer-mode): it \
+     pairs this iPhone first. If it isn't there, siboot can't show it on this iPhone. iOS adds it \
+     once the iPhone has been connected to Xcode, or a sideloading tool on a computer has \
+     installed an app on it.";
+
+/// That stop, with what answered instead.
+///
+/// It's the reports' case: siboot#3 and #6 (2026-11-19), an iPhone 17 Pro Max
+/// and an iPhone 16 on iOS 27.2.x that had never been paired with a computer
+/// or shown Developer Mode. Pairing needs Developer Mode's page, so siboot
+/// can't pair them either, and doesn't try.
+pub fn no_pairing_service(missed: &str) -> Fail {
+    Fail::new(NO_PAIRING_SERVICE, missed)
+}
+
 /// Ask for `request`. `confirm` is asked before anything that restarts the
 /// iPhone, and nothing is sent unless it says yes.
 pub async fn run(

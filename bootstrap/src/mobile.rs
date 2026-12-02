@@ -44,6 +44,9 @@ pub fn is_on() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+/// A synchronous reminder, including exits that cannot await network cleanup.
+pub const RESTORE_NETWORK: &str = "若已开启飞行模式或关闭蜂窝数据，请恢复原设置。";
+
 const OFFER_TITLE: &str = "Try Mobile Data Mode (beta)?";
 const CONTROL_CENTER: &str = "Open Control Center: swipe down from the top-right corner of the screen.";
 const COME_BACK: &str = "Come back to Minis. siboot carries on by itself.";
@@ -70,6 +73,7 @@ pub fn offer(device: SocketAddr) -> bool {
     let yes = ui::get_ready(OFFER_TITLE, &[], &notes, "Try Mobile Data Mode");
     if yes {
         ON.store(true, Ordering::Relaxed);
+        ui::stop_note(RESTORE_NETWORK);
         ui::note("Mobile Data Mode (beta) is on for this run.");
     }
     yes

@@ -47,6 +47,7 @@ mod team;
 mod tunnel;
 mod ui;
 mod web;
+mod zh;
 
 // rust-core's saved-session sign-in, compiled here unchanged so siboot signs in
 // exactly as SideInstaller does (anisette identity rules, -80046 skip, token
@@ -216,97 +217,73 @@ fn usage() {
     println!(
         "\
 {name} {VERSION}
-Installs SideInstaller onto this iPhone, from
-Open Minis, with your own Apple Account.
+在 Open Minis 中使用你的 Apple 账户安装应用。
 
 {usage}
   siboot [command] [options]
 
-  With no command, every step runs: check,
-  pair this iPhone with siboot (in Settings,
-  the first time), connect, sign in, sign
-  SideInstaller, install it, and hand it the
-  pairing.
+  不指定命令时依次检查网络、配对本机、建立连接、
+  登录 Apple 账户、签名、安装并交接配对文件。
 
 {commands}
   {check}
-      Only check that LocalDevVPN, this iPhone
-      and the internet are ready.
+      仅检查 LocalDevVPN、本机连接和网络。
   {connect}
-      Check, pair, and only open the tunnel
-      with the pairing.
+      检查并配对本机，只建立连接。
   {devmode}
-      Connect, and if Developer Mode is off, show
-      its switch under Settings › Privacy &
-      Security. Sends nothing when it's on. With
-      --turn-on, turn it on instead, after
-      asking: the iPhone restarts. iOS allows
-      that only without a passcode; with one,
-      siboot shows the switch instead.
+      连接设备并在系统设置中显示开发者模式开关。
+      已开启时不发送请求。附加 --turn-on 可请求直接
+      开启；确认后设备可能重启。有锁屏密码时请到
+      “设置 › 隐私与安全性”中手动开启。
 
 {options}
   {apple_id}
-      Apple Account to sign with (else
-      SIBOOT_APPLE_ID, else it offers the
-      saved ones, or asks). The password
-      comes from SIBOOT_PASSWORD or a prompt
-      that shows only dots, and only when
-      Apple wants it.
+      指定 Apple 账户；也可使用 SIBOOT_APPLE_ID，
+      或在提示中选择已保存的账户。仅会话失效时
+      才需要密码，通过隐藏输入或 SIBOOT_PASSWORD
+      提供。
   {ipa}
-      Install this IPA instead of SideInstaller's
-      latest release.
+      安装指定 IPA；未指定时下载 SideInstaller。
   {anisette}
-      Sign in through this anisette server only.
+      仅使用指定 Anisette 服务器登录。
   --certificate PATH
-      Reuse a .p12 exported by SideInstaller or
-      SideStore. Its private key must match a
-      certificate on the selected Apple team.
-      An encrypted file asks for its password.
+      复用 SideInstaller 或 SideStore 导出的 .p12。
+      私钥须匹配所选 Apple 团队的现有证书。
+      文件已加密时会提示输入密码。
   --certificate-password-file PATH
-      Read that password from a local file.
+      从本机文件读取证书密码。
   {turn_on}
-      With developer-mode: turn it on, not only
-      show it.
+      配合 developer-mode 请求开启开发者模式。
   {device_ip}
-      LocalDevVPN's address for this iPhone
-      (default {ip}).
+      LocalDevVPN 的本机地址（默认 {ip}）。
   {port}
-      The iPhone's RPPairing port (default {rp}).
-      When nothing answers there, siboot looks
-      on the iPhone's other ports.
+      配对服务端口（默认 {rp}）；找不到服务时
+      将检查其他端口。
   {pairing_file}
-      Default ~/.siboot/rp_pairing_file.plist.
+      默认 ~/.siboot/rp_pairing_file.plist。
   {home}
-      Where siboot keeps its files (default
-      ~/.siboot).
+      状态文件目录（默认 ~/.siboot）。
   {terminal}
-      Answer here in the terminal, not on the
-      page in Minis's browser.
+      使用终端交互，不打开 Minis 内置网页。
   {plain}
-      Plain lines instead of the live screen
-      in the terminal.
+      在终端输出普通文本。
   {web}
-      The page even outside Minis: siboot
-      prints its address.
+      在 Minis 外也使用网页，并输出访问地址。
   {verbose}
-      Show the underlying protocol and library
-      errors (plain lines, too).
+      显示协议和库的详细错误，使用普通文本输出。
   {help}
-      Show this message.
+      显示此帮助。
 
 {needs}
-  iOS 27 or later, Developer Mode on,
-  LocalDevVPN (App Store) connected, and
-  Open Minis 1.16 or later: siboot stops in
-  an older one. On mobile data without
-  Wi-Fi, siboot offers Mobile Data Mode
-  (beta): Airplane Mode while it connects to
-  the iPhone, mobile data to sign in.",
+  iOS 27 或更新版本、已开启开发者模式、已连接
+  LocalDevVPN，以及 Open Minis 1.16 或更新版本。
+  仅有蜂窝数据时可尝试蜂窝模式（测试版）：
+  连接本机时开启飞行模式，登录签名时恢复网络。",
         name = head("siboot"),
-        usage = head("USAGE"),
-        commands = head("COMMANDS"),
-        options = head("OPTIONS"),
-        needs = head("NEEDS"),
+        usage = head("用法"),
+        commands = head("命令"),
+        options = head("选项"),
+        needs = head("要求"),
         check = flag("check"),
         connect = flag("connect"),
         devmode = flag("developer-mode"),
@@ -333,7 +310,7 @@ fn main() -> ExitCode {
         Ok(p) => p,
         Err(problem) => {
             eprintln!("siboot: {problem}");
-            eprintln!("try `siboot --help`");
+            eprintln!("运行 siboot --help 查看帮助。");
             return ExitCode::from(2);
         }
     };
@@ -354,7 +331,7 @@ fn main() -> ExitCode {
         match web::start() {
             Ok(url) => Some(url),
             Err(e) => {
-                eprintln!("siboot: couldn't serve the page ({e}), so it runs here instead");
+                eprintln!("siboot：无法打开网页（{e}），已改用终端交互。");
                 None
             }
         }
@@ -427,10 +404,10 @@ fn main() -> ExitCode {
 fn show_page(url: &str) {
     web::on_stop(|| ui::stop_now("Stopped from the page."));
     if web::show(url) {
-        println!("      The page is open in Minis's browser. Closed it?");
-        println!("      Press return here to open it again.");
-        println!("      To type here instead, stop with Ctrl-C");
-        println!("      and run siboot --terminal.");
+        println!("      网页已在 Minis 内置浏览器中打开。");
+        println!("      如已关闭，可在此按回车重新打开。");
+        println!("      如需终端交互，请按 Ctrl-C 停止，");
+        println!("      然后运行 siboot --terminal。");
         let url = url.to_string();
         std::thread::spawn(move || {
             use std::io::BufRead;
@@ -442,8 +419,8 @@ fn show_page(url: &str) {
             }
         });
     } else {
-        println!("      Open this in a browser on this iPhone, and");
-        println!("      keep this terminal open:");
+        println!("      请在本机浏览器中打开以下地址，");
+        println!("      并保持此终端打开：");
         println!("      {url}");
     }
 }
@@ -525,32 +502,70 @@ async fn pipeline(args: &Args) -> Result<()> {
     } else {
         ui::step(1, "Checking the internet, LocalDevVPN and this iPhone");
     }
-    let checked = preflight::run(args).await.map_err(note)?;
+    let mut checked = preflight::run(args).await.map_err(note)?;
+    let pairing_path = args.pairing_path();
+    // LocalDevVPN reaches the iPhone, but nothing on it answers as its
+    // pairing service: what an iPhone that has never been paired does.
+    let answers = checked.device.answered().is_some();
+    if !answers {
+        if devmode {
+            return Err(devmode::no_pairing_service(checked.device.missed()));
+        }
+        if args.command != Command::Check {
+            ui::note(if pairing_path.exists() {
+                preflight::NOT_ANY_MORE
+            } else {
+                preflight::NOT_YET
+            });
+        }
+    }
+    let iphone = if answers { "the iPhone answers" } else { "LocalDevVPN reaches the iPhone" };
     ui::done(&match &checked.ipa {
-        Some(ipa) if args.command == Command::All => format!("{} · the iPhone answers", ipa.name()),
-        _ if checked.online => "online, and the iPhone answers".into(),
-        _ => "the iPhone answers".into(),
+        Some(ipa) if args.command == Command::All => format!("{} · {iphone}", ipa.name()),
+        _ if checked.online => format!("online, and {iphone}"),
+        _ => iphone.into(),
     });
     if args.command == Command::Check {
-        ui::finish("Ready", &["Run siboot to install SideInstaller."]);
+        if answers {
+            ui::finish("Ready", &["Run siboot to install SideInstaller."]);
+        } else if pairing_path.exists() {
+            ui::finish(
+                "LocalDevVPN works",
+                &[
+                    "Nothing on this iPhone answers as its pairing service, though siboot paired \
+                     it before, so it may have forgotten that pairing.",
+                    "Run siboot: it pairs this iPhone again, then looks again.",
+                ],
+            );
+        } else {
+            ui::finish(
+                "LocalDevVPN works",
+                &[
+                    "Nothing on this iPhone answers as its pairing service yet, as on any iPhone \
+                     that has never been paired.",
+                    "Run siboot: it pairs this iPhone first, then looks again.",
+                ],
+            );
+        }
         return Ok(());
     }
-    // The rest dials where the iPhone answered, which isn't the port asked
-    // for when its pairing service started on another one.
-    let args = &Args {
-        device: checked.device,
-        ..args.clone()
-    };
     // Got in step 1, before LocalDevVPN had to be the VPN that's on.
-    let ipa = checked.ipa;
+    let ipa = checked.ipa.take();
 
     ui::step(2, "Pairing this iPhone with siboot");
-    let pairing_path = args.pairing_path();
-    let source = pairing::ensure(args, &pairing_path).await.map_err(note)?;
+    let (source, device) = pairing::ensure(args, &pairing_path, &mut checked.device)
+        .await
+        .map_err(note)?;
     ui::done(match source {
         pairing::Source::Saved => "the saved pairing still works",
         pairing::Source::Minis => "paired here in Minis",
     });
+    // The rest dials where the iPhone answered, which isn't the port asked
+    // for when its pairing service started on another one.
+    let args = &Args {
+        device,
+        ..args.clone()
+    };
 
     ui::step(3, "Connecting to this iPhone through LocalDevVPN");
     let mut connection = tunnel::open(args.device, &pairing_path).await.map_err(note)?;

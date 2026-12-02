@@ -1,0 +1,151 @@
+// Verify the existing siboot page with mocked events and local request interception.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const source = path.resolve(__dirname, '../bootstrap/src/web.html');
+const output = path.resolve(process.argv[2] || 'build/siboot-ui');
+const report = {
+  startedAt: new Date().toISOString(), nodePid: process.pid, listeningPort: null,
+  stopMethod: 'browser.close() in finally, with a 45-second browser timeout',
+  passed: false, browserClosed: false, scenarios: [],
+};
+const markup = fs.readFileSync(source, 'utf8');
+
+async function emit(page, event) {
+  await page.evaluate(value => {
+    window.fixtureStream.onmessage({ data: JSON.stringify({ at: Date.now(), ...value }) });
+  }, event);
+}
+
+async function answer(page, action, expected) {
+  const request = page.waitForRequest(value => value.url().endsWith('/answer'));
+  await action();
+  assert.deepEqual((await request).postDataJSON(), expected);
+  await emit(page, { t: 'answered', id: expected.id });
+}
+
+async function checkPage(browser, name, viewport) {
+  const page = await browser.newPage({ viewport });
+  const errors = [], actions = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(() => {
+    window.EventSource = class {
+      constructor(url) { this.url = url; this.closed = false; window.fixtureStream = this; }
+      addEventListener() {}
+      close() { this.closed = true; }
+    };
+  });
+  await page.route('https://siboot.test/**', async route => {
+    const request = route.request(), url = new URL(request.url());
+    if (url.pathname.endsWith('/answer') || url.pathname.endsWith('/stop')) {
+      actions.push({ path: url.pathname, fields: request.postDataJSON() });
+      return route.fulfill({ contentType: 'application/json', body: '{}' });
+    }
+    return route.fulfill({ contentType: 'text/html; charset=utf-8', body: markup });
+  });
+  try {
+    await page.goto('https://siboot.test/run/');
+    assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
+    await page.getByRole('heading', { name: '正在连接 siboot…' }).waitFor();
+    await emit(page, { t: 'header', version: '0.22.1-triple.1', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
+    await emit(page, { t: 'plan', steps: ['检查网络与安装包', '配对这台设备', '连接设备', '签名', '安装'] });
+    await emit(page, { t: 'step', n: 1, title: '正在下载完整更新包' });
+    await emit(page, { t: 'progress', label: '下载', bytes: true, done: 10 * 1048576, total: 20 * 1048576 });
+    assert.match(await page.locator('.progress-text').first().textContent(), /10\.0 \/ 20\.0 MB/);
+    assert.equal(await page.getByRole('progressbar').first().getAttribute('aria-valuenow'), '50');
+    await page.getByRole('checkbox', { name: '显示详细信息' }).check();
+    assert.equal(await page.locator('body').getAttribute('class'), 'details');
+
+    await emit(page, { t: 'ask', id: 1, kind: 'text', question: '登录 Apple 账户', label: '邮箱', placeholder: 'name@example.com' });
+    const email = page.getByPlaceholder('name@example.com');
+    assert.equal(await email.getAttribute('type'), 'email');
+    assert.equal(await email.getAttribute('autocomplete'), 'username');
+    await email.fill('fixture@example.com');
+    await answer(page, () => page.getByRole('button', { name: '继续', exact: true }).click(), { id: 1, value: 'fixture@example.com' });
+
+    await emit(page, { t: 'ask', id: 2, kind: 'secret', question: '输入密码', label: '密码' });
+    const secret = page.locator('#ask input');
+    assert.equal(await secret.getAttribute('type'), 'password');
+    assert.equal(await secret.getAttribute('autocomplete'), 'current-password');
+    await secret.fill('fixture-only-password');
+    await answer(page, () => page.getByRole('button', { name: '继续', exact: true }).click(), { id: 2, value: 'fixture-only-password' });
+
+    await emit(page, { t: 'ask', id: 3, kind: 'code', question: '输入验证码', more: true, hints: [] });
+    await answer(page, () => page.getByRole('button', { name: '其他验证方式', exact: true }).click(), { id: 3, more: true });
+    await emit(page, { t: 'ask', id: 4, kind: 'code', question: '输入验证码', hints: [] });
+    assert.equal(await page.getByLabel('验证码', { exact: true }).getAttribute('autocomplete'), 'one-time-code');
+    await answer(page, () => page.getByLabel('验证码', { exact: true }).fill('12a3456'), { id: 4, value: '123456' });
+
+    await emit(page, { t: 'ask', id: 5, kind: 'confirm', question: '继续安装？', default: true });
+    await answer(page, () => page.getByRole('button', { name: '是', exact: true }).click(), { id: 5, yes: true });
+    await emit(page, { t: 'ask', id: 6, kind: 'confirm', question: '保存日志？', default: false });
+    await answer(page, () => page.getByRole('button', { name: '否', exact: true }).click(), { id: 6, yes: false });
+
+    await emit(page, { t: 'ask', id: 7, kind: 'choose', question: '选择团队', options: ['第一个团队', '第二个团队'] });
+    await answer(page, () => page.getByRole('button', { name: '第二个团队', exact: true }).click(), { id: 7, index: 1 });
+    await emit(page, { t: 'ask', id: 8, kind: 'line', question: '可选备注', label: '备注' });
+    await answer(page, () => page.getByRole('button', { name: '取消', exact: true }).click(), { id: 8, cancel: true });
+    await emit(page, { t: 'ask', id: 9, kind: 'line', question: '可选备注', label: '备注' });
+    await answer(page, () => page.getByRole('button', { name: '继续', exact: true }).click(), { id: 9, value: '' });
+
+    await emit(page, { t: 'done', summary: '完整更新包校验完成' });
+    await emit(page, { t: 'step', n: 2, title: '准备配对这台设备' });
+    await emit(page, {
+      t: 'ask', id: 10, kind: 'ready', question: '开始配对',
+      steps: ['打开「设置」。', '进入「隐私与安全性 → 开发者模式」。', '选择「与 siboot 配对」。'],
+      notes: ['配对完成后返回 Open Minis。'],
+    });
+    await page.getByRole('button', { name: '开始', exact: true }).waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: path.join(output, 'siboot-' + name + '-running.png'), fullPage: true });
+    await answer(page, () => page.getByRole('button', { name: '开始', exact: true }).click(), { id: 10, go: true });
+    await emit(page, { t: 'pin', code: '012345', note: '在系统设置中输入验证码。' });
+    assert.equal(await page.locator('.pin-digit').count(), 6);
+    await page.getByRole('heading', { name: '验证码', exact: true }).waitFor();
+    await emit(page, { t: 'pin_end' });
+
+    const stop = page.getByRole('button', { name: '停止', exact: true });
+    await stop.click();
+    assert(!actions.some(action => action.path.endsWith('/stop')));
+    await page.getByRole('button', { name: '再次点击以停止', exact: true }).waitFor();
+    const request = page.waitForRequest(value => value.url().endsWith('/stop'));
+    await page.getByRole('button', { name: '再次点击以停止', exact: true }).click();
+    assert.deepEqual((await request).postDataJSON(), {});
+    await emit(page, { t: 'failure', advice: '已取消安装，配对文件已保留。', cause: '示例错误代码 17', took: '0:24' });
+    await page.getByRole('heading', { name: '✕ 已停止', exact: true }).waitFor();
+    await page.getByText('详细信息', { exact: true }).click();
+    await page.getByText('示例错误代码 17', { exact: true }).waitFor();
+    await page.screenshot({ path: path.join(output, 'siboot-' + name + '-stopped.png'), fullPage: true });
+    await emit(page, { t: 'end' });
+    await page.getByText('siboot 已结束，可以关闭此页面。', { exact: true }).waitFor();
+    assert.equal(await page.locator('#stop').isHidden(), true);
+    assert.equal(await page.evaluate(() => window.fixtureStream.closed), true);
+    assert.deepEqual(errors, []);
+    report.scenarios.push({ name, viewport, answerRequests: actions.filter(action => action.path.endsWith('/answer')).length, protocolFieldsVerified: true });
+  } finally { await page.close(); }
+}
+
+(async () => {
+  fs.mkdirSync(output, { recursive: true });
+  console.log(JSON.stringify({ nodePid: report.nodePid, startedAt: report.startedAt, listeningPort: null }));
+  const browser = await chromium.launch({
+    headless: true,
+    ...(process.env.SIBOOT_TEST_BROWSER ? { executablePath: process.env.SIBOOT_TEST_BROWSER } : {}),
+  });
+  const timeout = setTimeout(() => browser.close(), 45000);
+  try {
+    await checkPage(browser, 'phone', { width: 390, height: 844 });
+    await checkPage(browser, 'ipad', { width: 820, height: 1180 });
+    report.passed = true;
+  } finally {
+    clearTimeout(timeout);
+    await browser.close();
+    report.browserClosed = !browser.isConnected();
+    report.finishedAt = new Date().toISOString();
+    fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify(report, null, 2) + '\n');
+  }
+  console.log('Chinese UI, typed input, question actions, progress, stop confirmation and browser cleanup passed');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+

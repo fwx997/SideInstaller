@@ -19,9 +19,11 @@
 //! accepts it, or else from a new pairing, here in Minis.
 //!
 //! Either way the iPhone has to accept the file before anything is signed.
+//! An iPhone that has never been paired doesn't run its pairing service, so
+//! step 1 may not have found it: then siboot looks again once it's paired.
 
 use std::future::Future;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -34,6 +36,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::bridge::{Advertisement, Bridge, BridgeError, PAIRABLE_HOST_TYPE};
 use crate::fail::{chain, Fail, Result};
 use crate::keepalive::{self, KeepAlive};
+use crate::preflight::Device;
 use crate::{mobile, tunnel, ui, Args};
 
 /// "Pair with siboot" in Settings.
@@ -80,33 +83,43 @@ pub enum Source {
     Minis,
 }
 
-pub async fn ensure(args: &Args, path: &Path) -> Result<Source> {
-    ensure_with_verification(args, path, tunnel::verify(args.device, path)).await
+/// A pairing this iPhone accepts, in `path`, and where its pairing service
+/// answered, which the later steps dial.
+pub async fn ensure(args: &Args, path: &Path, device: &mut Device) -> Result<(Source, SocketAddr)> {
+    let answered = device.answered();
+    ensure_with_verification(args, path, device, answered, async {
+        tunnel::verify(answered.unwrap_or(args.device), path).await
+    })
+    .await
 }
 
-async fn ensure_with_verification(args: &Args, path: &Path, verify: impl Future<Output = Result<()>>) -> Result<Source> {
+async fn ensure_with_verification(
+    args: &Args,
+    path: &Path,
+    device: &mut Device,
+    answered: Option<SocketAddr>,
+    verify: impl Future<Output = Result<()>>,
+) -> Result<(Source, SocketAddr)> {
     let mut saved_refused = None;
     if path.exists() {
-        ui::activity("trying the pairing file saved on an earlier run");
-        match verify.await {
-            Ok(()) => {
-                ui::ok("this iPhone accepts the pairing file saved on an earlier run");
-                return Ok(Source::Saved);
+        saved_refused = match answered {
+            Some(at) => {
+                if let Some(f) = verify_saved(verify).await? {
+                    Some(f)
+                } else {
+                    return Ok((Source::Saved, at));
+                }
             }
-            Err(f) if f.needs_recent_unlock => return Err(f),
-            Err(f) => {
-                ui::note("This iPhone doesn't accept the saved pairing file, so siboot pairs again.");
-                ui::detail(&f.raw);
-                saved_refused = Some(f);
-            }
-        }
+            None => Some(Fail::new(
+                "",
+                format!("nothing answered as the pairing service: {}", device.missed()),
+            )),
+        };
     }
 
     let bridge = Bridge::from_env();
     ui::activity("checking that Open Minis can pair this iPhone");
-    let here = can_pair_here(&bridge).await;
-
-    let notify = match here {
+    let notify = match can_pair_here(&bridge).await {
         Ok(notify) => notify,
         Err(why) => {
             let raw = match saved_refused {
@@ -118,16 +131,61 @@ async fn ensure_with_verification(args: &Args, path: &Path, verify: impl Future<
     };
     ui::ok("Open Minis can pair this iPhone");
     pair_here(args, path, &bridge, notify).await?;
+    let at = find_once_paired(device, "已配对").await?;
     ui::activity("checking the new pairing with this iPhone");
-    tunnel::verify(args.device, path).await.map_err(|f| {
-        if f.needs_recent_unlock { return f; }
+    tunnel::verify(at, path).await.map_err(|f| {
+        if f.needs_recent_unlock {
+            return f;
+        }
         Fail::new(
             format!("Paired, but this iPhone doesn't accept the new pairing: {}", f.advice),
             f.raw,
         )
     })?;
     ui::ok("this iPhone accepts the new pairing");
-    Ok(Source::Minis)
+    Ok((Source::Minis, at))
+}
+
+async fn verify_saved(verify: impl Future<Output = Result<()>>) -> Result<Option<Fail>> {
+    ui::activity("trying the pairing file saved on an earlier run");
+    match verify.await {
+        Ok(()) => {
+            ui::ok("this iPhone accepts the pairing file saved on an earlier run");
+            Ok(None)
+        }
+        Err(f) if f.needs_recent_unlock => Err(f),
+        Err(f) => {
+            ui::note("This iPhone doesn't accept the saved pairing file, so siboot pairs again.");
+            ui::detail(&f.raw);
+            Ok(Some(f))
+        }
+    }
+}
+
+/// How long after a fruitless look siboot looks once more: the service may
+/// have started on a port the look had already passed.
+const LOOK_AGAIN: Duration = Duration::from_secs(3);
+
+/// The pairing service, once the iPhone has paired: on every port, since iOS
+/// may have only started it now, on whichever port it was handed. `paired`
+/// opens the advice when it isn't anywhere.
+async fn find_once_paired(device: &mut Device, paired: &str) -> Result<SocketAddr> {
+    if let Some(at) = device.look(true).await? {
+        return Ok(at);
+    }
+    ui::detail(&format!("looking once more in {} s", LOOK_AGAIN.as_secs()));
+    tokio::time::sleep(LOOK_AGAIN).await;
+    if let Some(at) = device.look(true).await? {
+        return Ok(at);
+    }
+    Err(Fail::new(
+        format!(
+            "{paired}, but nothing on it answers as its pairing service, so siboot can't use the \
+             pairing yet. Check Developer Mode is on (Settings › Privacy & Security › Developer \
+             Mode) and LocalDevVPN shows Connected, then run siboot again: the pairing is kept."
+        ),
+        device.missed().to_string(),
+    ))
 }
 
 /// Whether this Open Minis can advertise a pairing host: Ok with whether it
@@ -290,6 +348,7 @@ pub async fn run_host(
     if mobile::is_on() {
         notes.push(AIRPLANE_NOTE);
     }
+    notes.push(NO_DEVELOPER_MODE);
     if setup.advertise {
         withdraw_leftovers(&setup.bridge).await;
     }
@@ -491,6 +550,11 @@ const AIRPLANE_NOTE: &str = "Mobile Data Mode: leave Airplane Mode on while you 
 const PLAYER_NOTE: &str = "When you start, a player opens over Minis. It plays silence, which \
      keeps Minis running while you're in Settings: leave it open. siboot closes it once you're \
      back.";
+/// Pairing happens on Developer Mode's page, which iOS doesn't show until a
+/// computer has been at this iPhone.
+const NO_DEVELOPER_MODE: &str = "No Developer Mode under Privacy & Security? Then this \
+     iPhone can't pair yet. iOS adds it once the iPhone has been connected to Xcode, or a \
+     sideloading tool on a computer has installed an app on it.";
 
 /// What the user does in Settings, in order.
 fn ready_steps(setup: &HostSetup) -> Vec<String> {
@@ -621,7 +685,7 @@ fn advertise_failed(e: BridgeError) -> Fail {
 /// Sent off on its own: the pairing doesn't wait on it.
 fn notify(bridge: &Bridge, title: &str, body: &str) {
     let bridge = bridge.clone();
-    let (title, body) = (title.to_string(), body.to_string());
+    let (title, body) = (crate::zh::text(title).into_owned(), crate::zh::text(body).into_owned());
     tokio::spawn(async move {
         if let Err(e) = bridge.notify(&title, &body).await {
             tracing::warn!("couldn't post a notification: {e}");
@@ -772,7 +836,11 @@ mod tests {
         let crate::Parsed::Run(args) = crate::parse_args(["--home".to_string(), home.to_string_lossy().into_owned()]).unwrap() else {
             panic!("expected run arguments");
         };
-        let result = ensure_with_verification(&args, &path, async { Err(Fail::recent_unlock()) }).await;
+        let mut device = Device::new(args.device);
+        let result = ensure_with_verification(
+            &args, &path, &mut device, Some(args.device),
+            async { Err(Fail::recent_unlock()) },
+        ).await;
         assert!(matches!(result, Err(ref failure) if failure.needs_recent_unlock));
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
@@ -955,12 +1023,12 @@ mod tests {
         phone.expect("phone paired");
         let calls = std::fs::read_to_string(&log).unwrap();
         let played = calls.find("apple-player play").expect("the silence played");
-        let code = calls.find("--title siboot pairing code").expect("the code was posted");
-        let asked_back = calls.find("--title siboot paired this iPhone").expect("asked back to Minis");
+        let code = calls.find("--title siboot 配对码").expect("the code was posted");
+        let asked_back = calls.find("--title siboot 配对成功").expect("asked back to Minis");
         let stopped = calls.find("apple-player stop").expect("the silence was stopped");
         assert!(played < code && code < asked_back && asked_back < stopped, "{calls}");
         // The first notification went out while Minis was still in front.
-        let ready = calls.find("--title Pair with siboot test is ready").expect("said it's ready");
+        let ready = calls.find("--title 与 siboot test 配对已就绪").expect("said it's ready");
         assert!(ready < code, "{calls}");
     }
 

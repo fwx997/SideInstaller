@@ -275,8 +275,10 @@ fn tick() {
 /// The name, version and what this run does, with the one thing to keep in
 /// mind while it runs.
 pub fn header(version: &str, tagline: &str) {
+    let tagline = crate::zh::text(tagline);
+    let tagline = tagline.as_ref();
     record(&format!("siboot {version} — {tagline}"));
-    let note = "Keep Minis open until siboot is done: iOS pauses it in the background.";
+    let note = "安装完成前请保持 Open Minis 在前台；进入后台后 iOS 会暂停运行。";
     web::send(json!({"t": "header", "version": version, "tagline": tagline, "note": note}));
     let mut ui = ui();
     if ui.mode != Mode::Live {
@@ -323,14 +325,17 @@ pub fn header(version: &str, tagline: &str) {
 /// The steps this run goes through, by name; plain output counts them out of
 /// `total`.
 pub fn plan(names: &[&'static str], total: usize) {
+    let names = names.iter().map(|name| crate::zh::label(name)).collect::<Vec<_>>();
     web::send(json!({"t": "plan", "steps": names}));
     let mut ui = ui();
-    ui.plan = names.to_vec();
+    ui.plan = names;
     ui.total = total;
 }
 
 /// Step `n` (from 1) starts: `title` says what it does.
 pub fn step(n: usize, title: &str) {
+    let title = crate::zh::text(title);
+    let title = title.as_ref();
     web::send(json!({"t": "step", "n": n, "title": title}));
     let mut ui = ui();
     record(&format!("[{n}/{}] {title}", ui.total));
@@ -355,6 +360,8 @@ pub fn step(n: usize, title: &str) {
 
 /// The running step is done: `summary` stays on its line.
 pub fn done(summary: &str) {
+    let summary = crate::zh::text(summary);
+    let summary = summary.as_ref();
     record(&format!("    ✓ {summary}"));
     web::send(json!({"t": "done", "summary": summary}));
     let mut ui = ui();
@@ -366,6 +373,8 @@ pub fn done(summary: &str) {
 
 /// What the running step is doing now. Plain output prints it.
 pub fn status(msg: &str) {
+    let msg = crate::zh::text(msg);
+    let msg = msg.as_ref();
     record(&format!("      {msg}"));
     web::send(json!({"t": "status", "text": msg}));
     let mut ui = ui();
@@ -386,6 +395,8 @@ pub fn status(msg: &str) {
 /// screen shows each small step, a log only the ones that matter. The page
 /// shows each one, as the live screen does.
 pub fn activity(msg: &str) {
+    let msg = crate::zh::text(msg);
+    let msg = msg.as_ref();
     if is_live() {
         status(msg);
     } else {
@@ -396,6 +407,8 @@ pub fn activity(msg: &str) {
 
 /// Something that worked.
 pub fn ok(msg: &str) {
+    let msg = crate::zh::text(msg);
+    let msg = msg.as_ref();
     record(&format!("   OK {msg}"));
     web::send(json!({"t": "ok", "text": msg}));
     let mut ui = ui();
@@ -424,6 +437,8 @@ pub fn ok(msg: &str) {
 
 /// Information that stays on screen.
 pub fn note(msg: &str) {
+    let msg = crate::zh::text(msg);
+    let msg = msg.as_ref();
     record(&format!("      {msg}"));
     web::send(json!({"t": "note", "text": msg}));
     let mut ui = ui();
@@ -436,6 +451,8 @@ pub fn note(msg: &str) {
 }
 
 pub fn warn(msg: &str) {
+    let msg = crate::zh::text(msg);
+    let msg = msg.as_ref();
     record(&format!("   !! {msg}"));
     web::send(json!({"t": "warn", "text": msg}));
     let mut ui = ui();
@@ -494,6 +511,8 @@ pub fn percent(label: &str, percent: u64) {
 }
 
 fn show_bar(label: &str, done: u64, total: u64, bytes: bool) {
+    let label = crate::zh::text(label);
+    let label = label.as_ref();
     web::progress(label, done, total, bytes);
     let mut ui = ui();
     if ui.mode != Mode::Live {
@@ -537,6 +556,11 @@ pub fn progress_end() {
 
 /// The run worked: `title` and `paragraphs`, in a box.
 pub fn finish(title: &str, paragraphs: &[&str]) {
+    let paragraphs = paragraphs.iter().map(|value| crate::zh::text(value)).collect::<Vec<_>>();
+    let paragraphs = paragraphs.iter().map(|value| value.as_ref()).collect::<Vec<_>>();
+    let paragraphs = paragraphs.as_slice();
+    let title = crate::zh::text(title);
+    let title = title.as_ref();
     record(&format!("Done: {title}"));
     let mut ui = ui();
     let took = clock(ui.run_started.elapsed().as_secs());
@@ -581,6 +605,8 @@ pub fn finish(title: &str, paragraphs: &[&str]) {
 /// in the log). The live screen stays open for one more question: `close`
 /// ends it.
 pub fn failure(advice: &str, raw: &str) {
+    let advice = crate::zh::text(advice);
+    let advice = advice.as_ref();
     record(&format!("Stopped: {advice}"));
     if !raw.is_empty() {
         record(&format!("   cause: {raw}"));
@@ -594,13 +620,13 @@ pub fn failure(advice: &str, raw: &str) {
         ui.end_plain_line();
         flush();
         eprintln!();
-        eprintln!("{} {advice}", ui.style(BAD, "Stopped:"));
+        eprintln!("{} {advice}", ui.style(BAD, "已停止："));
         if ui.verbose {
-            eprintln!("{INDENT}{} {raw}", ui.style(DIM, "cause:"));
+            eprintln!("{INDENT}{} {raw}", ui.style(DIM, "原因："));
         } else if !raw.is_empty() {
             eprintln!(
                 "{INDENT}{}",
-                ui.style(DIM, "run again with --verbose to see the underlying error")
+                ui.style(DIM, "加上 --verbose 重新运行可查看详细错误")
             );
         }
         let _ = io::stderr().flush();
@@ -615,6 +641,8 @@ pub fn failure(advice: &str, raw: &str) {
 /// the app it installed, or the App Store for an update. Nothing on the
 /// terminal.
 pub fn link(label: &str, url: &str) {
+    let label = crate::zh::text(label);
+    let label = label.as_ref();
     web::send(json!({"t": "link", "label": label, "url": url}));
 }
 
@@ -631,6 +659,14 @@ pub fn close() {
 /// it's empty, while the running step shows `question`. `plain` is the prompt
 /// in plain output. None when the user stops (Esc, or the end of input).
 pub fn ask_text(question: &str, label: &str, placeholder: &str, plain: &str) -> Option<String> {
+    let question = crate::zh::text(question);
+    let question = question.as_ref();
+    let label = crate::zh::text(label);
+    let label = label.as_ref();
+    let placeholder = crate::zh::text(placeholder);
+    let placeholder = placeholder.as_ref();
+    let plain = crate::zh::text(plain);
+    let plain = plain.as_ref();
     if let Some(page) = web::page() {
         let answer = page.text(question, label, placeholder, false);
         record_answer(question, answer.as_ref().map(|_| "(typed)"));
@@ -665,6 +701,14 @@ pub fn ask_secret(
     placeholder: &str,
     plain: &str,
 ) -> io::Result<Option<String>> {
+    let question = crate::zh::text(question);
+    let question = question.as_ref();
+    let label = crate::zh::text(label);
+    let label = label.as_ref();
+    let placeholder = crate::zh::text(placeholder);
+    let placeholder = placeholder.as_ref();
+    let plain = crate::zh::text(plain);
+    let plain = plain.as_ref();
     let answer = if let Some(page) = web::page() {
         Ok(page.text(question, label, placeholder, true))
     } else if is_live() {
@@ -706,6 +750,15 @@ pub enum CodeAnswer {
 /// asks for `More`. None on plain output, or when keys can't be read one at a
 /// time after all (the screen is plain from then on): then ask the plain way.
 pub fn ask_code_or_more(question: &str, label: &str, hints: &[Hint]) -> Option<CodeAnswer> {
+    let hints = hints.iter().map(|hint| match hint {
+        Hint::Plain(value) => Hint::Plain(crate::zh::text(value).into_owned()),
+        Hint::Warning(value) => Hint::Warning(crate::zh::text(value).into_owned()),
+    }).collect::<Vec<_>>();
+    let hints = hints.as_slice();
+    let question = crate::zh::text(question);
+    let question = question.as_ref();
+    let label = crate::zh::text(label);
+    let label = label.as_ref();
     let answer = if let Some(page) = web::page() {
         let hints: Vec<(bool, &str)> = hints
             .iter()
@@ -722,7 +775,7 @@ pub fn ask_code_or_more(question: &str, label: &str, hints: &[Hint]) -> Option<C
     } else if is_live() {
         // The keys that answer, under the hints given.
         let mut shown = hints.to_vec();
-        shown.push(Hint::Plain("o: other ways · esc: cancel".into()));
+        shown.push(Hint::Plain("o：其他方式 · esc：取消".into()));
         let saved = swap_status(question);
         let answer = match code(label, &shown, true) {
             Asked::Answer(answer) => Some(answer),
@@ -746,11 +799,13 @@ pub fn ask_code_or_more(question: &str, label: &str, hints: &[Hint]) -> Option<C
 /// the highlighted one, which starts as `default`. With no step running (the
 /// run has stopped), the question goes above the choice.
 pub fn confirm(question: &str, default: bool) -> bool {
+    let question = crate::zh::text(question);
+    let question = question.as_ref();
     let answer = match web::page() {
         Some(page) => page.confirm(question, default),
         None => confirm_prompt(question, default),
     };
-    record_answer(question, Some(if answer { "Yes" } else { "No" }));
+    record_answer(question, Some(if answer { "是" } else { "否" }));
     answer
 }
 
@@ -785,8 +840,8 @@ fn confirm_prompt(question: &str, default: bool) -> bool {
                 );
                 Line::new().add(NONE, "    ")
             };
-            line = choice(line, "Yes", yes).add(NONE, "   ");
-            line = choice(line, "No", !yes).add(DIM, "   y/n");
+            line = choice(line, "是", yes).add(NONE, "   ");
+            line = choice(line, "否", !yes).add(DIM, "   y/n");
             lines.push(line);
             ui.show_dialog(lines, None);
         }
@@ -810,7 +865,7 @@ fn confirm_prompt(question: &str, default: bool) -> bool {
         &format!(
             "{} › {}",
             capitalized(question),
-            if answer { "Yes" } else { "No" }
+            if answer { "是" } else { "否" }
         ),
     );
     ui.dialog = None;
@@ -824,6 +879,16 @@ fn confirm_prompt(question: &str, default: bool) -> bool {
 /// page shows it all on one card; the live screen prints it and asks yes or
 /// no; plain output prints it and goes ahead, as there's nothing to wait for.
 pub fn get_ready(title: &str, steps: &[&str], notes: &[&str], button: &str) -> bool {
+    let steps = steps.iter().map(|value| crate::zh::text(value)).collect::<Vec<_>>();
+    let steps = steps.iter().map(|value| value.as_ref()).collect::<Vec<_>>();
+    let steps = steps.as_slice();
+    let notes = notes.iter().map(|value| crate::zh::text(value)).collect::<Vec<_>>();
+    let notes = notes.iter().map(|value| value.as_ref()).collect::<Vec<_>>();
+    let notes = notes.as_slice();
+    let title = crate::zh::text(title);
+    let title = title.as_ref();
+    let button = crate::zh::text(button);
+    let button = button.as_ref();
     record(&format!("      {title}:"));
     for (n, step) in steps.iter().enumerate() {
         record(&format!("        {}. {step}", n + 1));
@@ -841,7 +906,7 @@ pub fn get_ready(title: &str, steps: &[&str], notes: &[&str], button: &str) -> b
             true
         }
     };
-    record_answer(title, Some(if go { button } else { "Cancel" }));
+    record_answer(title, Some(if go { button } else { "取消" }));
     go
 }
 
@@ -850,6 +915,14 @@ pub fn get_ready(title: &str, steps: &[&str], notes: &[&str], button: &str) -> b
 /// the page until `guide_gone`, printed in the terminal. Not a question:
 /// nothing is answered, and Stop or Ctrl-C ends the run as ever.
 pub fn show_guide(title: &str, steps: &[&str], notes: &[&str]) {
+    let steps = steps.iter().map(|value| crate::zh::text(value)).collect::<Vec<_>>();
+    let steps = steps.iter().map(|value| value.as_ref()).collect::<Vec<_>>();
+    let steps = steps.as_slice();
+    let notes = notes.iter().map(|value| crate::zh::text(value)).collect::<Vec<_>>();
+    let notes = notes.iter().map(|value| value.as_ref()).collect::<Vec<_>>();
+    let notes = notes.as_slice();
+    let title = crate::zh::text(title);
+    let title = title.as_ref();
     record(&format!("      {title}:"));
     for (n, step) in steps.iter().enumerate() {
         record(&format!("        {}. {step}", n + 1));
@@ -908,13 +981,15 @@ fn print_ready(title: &str, steps: &[&str], notes: &[&str]) {
 /// otherwise, with `note` saying where it goes. Not in the log, which is
 /// meant to be pasted somewhere.
 pub fn show_code(code: &str, note: &str) {
+    let note = crate::zh::text(note);
+    let note = note.as_ref();
     record("      (the 6-digit pairing code was shown)");
-    web::send(json!({"t": "pin", "title": "Pairing code", "code": code, "note": note}));
+    web::send(json!({"t": "pin", "title": "配对码", "code": code, "note": note}));
     let mut ui = ui();
     if ui.mode != Mode::Live {
         let line = format!(
             "{INDENT}{} {}",
-            ui.style(STRONG, "Pairing code:"),
+            ui.style(STRONG, "配对码："),
             ui.style(BOLD, &spaced(code))
         );
         ui.plain(&line);
@@ -987,6 +1062,10 @@ fn big_digits(code: &str) -> [String; 3] {
 /// One of `options`, while the running step shows `title`: the arrows move,
 /// a digit or return picks. None when the user backs out (Esc).
 pub fn choose(title: &str, options: &[String]) -> Option<usize> {
+    let options = options.iter().map(|value| crate::zh::text(value).into_owned()).collect::<Vec<_>>();
+    let options = options.as_slice();
+    let title = crate::zh::text(title);
+    let title = title.as_ref();
     let picked = match web::page() {
         Some(_) if options.is_empty() => None,
         Some(page) => page.choose(title, options),
@@ -1005,7 +1084,7 @@ fn choose_prompt(title: &str, options: &[String]) -> Option<usize> {
         for (i, option) in options.iter().enumerate() {
             println!("{INDENT}  {}: {option}", i + 1);
         }
-        let line = ask("Number (empty to stop): ")?;
+        let line = ask("序号（留空停止）：")?;
         return line
             .trim()
             .parse::<usize>()
@@ -1077,6 +1156,8 @@ fn choose_prompt(title: &str, options: &[String]) -> Option<usize> {
 /// A line from the terminal, as plain output asks: None at the end of input.
 /// With the page, the page asks for it.
 pub fn ask(prompt: &str) -> Option<String> {
+    let prompt = crate::zh::text(prompt);
+    let prompt = prompt.as_ref();
     if let Some(page) = web::page() {
         return page.line(prompt);
     }
@@ -1116,7 +1197,7 @@ fn field(label: &str, placeholder: &str, secret: bool) -> Asked<Option<String>> 
             let mut line = rail().add(BOLD, pad(label, NAME_WIDTH));
             let col = if shown.is_empty() {
                 if nudge {
-                    line = line.add(WARN, "type it, or esc to stop");
+                    line = line.add(WARN, "请输入，或按 esc 停止");
                 } else {
                     line = line.add(DIM, placeholder);
                 }
@@ -1262,10 +1343,27 @@ fn interrupt() -> ! {
     stop_now("Stopped with Ctrl-C.")
 }
 
+static STOP_NOTE: OnceLock<&'static str> = OnceLock::new();
+
+/// Synchronous cleanup advice for exits that cannot wait for a network check.
+pub fn stop_note(note: &'static str) {
+    let _ = STOP_NOTE.set(note);
+}
+
+fn stop_advice(reason: &str, note: Option<&str>) -> String {
+    match note {
+        Some(note) => format!("{reason} {note}"),
+        None => reason.to_string(),
+    }
+}
+
 /// Stop the run at once, saying `reason`: Ctrl-C at a prompt on the live
 /// screen and, with the page, the signal or the page's Stop. After a run has
 /// already stopped (at the question about the log), it only leaves.
 pub fn stop_now(reason: &str) -> ! {
+    let reason = crate::zh::text(reason);
+    let reason = stop_advice(&reason, STOP_NOTE.get().copied());
+    let reason = reason.as_str();
     {
         let mut ui = ui();
         if !ui.stopped {
@@ -1285,7 +1383,7 @@ pub fn stop_now(reason: &str) -> ! {
             ui.end_plain_line();
             flush();
             eprintln!();
-            eprintln!("{} {reason}", ui.style(BAD, "Stopped:"));
+            eprintln!("{} {reason}", ui.style(BAD, "已停止："));
         }
         ui.close();
     }
@@ -1509,7 +1607,7 @@ impl Ui {
     /// The failed step and the advice, boxed.
     fn stopped(&mut self, advice: &str, more: bool) -> Vec<String> {
         let took = clock(self.step_started.elapsed().as_secs());
-        let mut above = self.settle("✗", BAD, &format!("stopped after {took}"));
+        let mut above = self.settle("✗", BAD, &format!("运行 {took} 后停止"));
         let total = clock(self.run_started.elapsed().as_secs());
         above.push(String::new());
         above.extend(boxed(
@@ -1521,7 +1619,7 @@ impl Ui {
             term::size().0,
         ));
         if more {
-            let hint = "Run siboot again with --verbose to see the underlying error.";
+            let hint = "加上 --verbose 重新运行 siboot 可查看详细错误。";
             above.extend(hanging(
                 &Line::new().add(NONE, "  "),
                 DIM,
@@ -2240,6 +2338,14 @@ impl Drop for LogLine {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cellular_stop_keeps_the_restore_instruction() {
+        let note = "若已开启飞行模式或关闭蜂窝数据，请恢复原设置。";
+        assert_eq!(super::stop_advice("Stopped from the page.", None), "Stopped from the page.");
+        assert_eq!(super::stop_advice("Stopped from the page.", Some(note)), format!("Stopped from the page. {note}"));
+        assert_eq!(super::stop_advice("Stopped with Ctrl-C.", Some(note)), format!("Stopped with Ctrl-C. {note}"));
+    }
+
     use super::*;
 
     #[test]
