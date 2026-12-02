@@ -57,14 +57,14 @@ fn split_pairing(bytes: &[u8], udid: &str) -> Result<PairingRecords> {
         .map_err(|e| Fail::new("The pairing file isn't a dictionary.", e.to_string()))?;
     let remote: Dictionary = fields.iter().filter(|(key, _)| REMOTE_KEYS.contains(&key.as_str()))
         .map(|(key, value)| (key.clone(), value.clone())).collect();
-    if !REMOTE_KEYS[..3].iter().all(|key| remote.contains_key(*key)) {
+    if !REMOTE_KEYS[..3].iter().all(|key| remote.contains_key(key)) {
         return Err(Fail::new("The bootstrap pairing file has no complete remote pairing record.", "missing remote pairing fields"));
     }
     let mut lockdown: Dictionary = fields.into_iter().filter(|(key, _)| !REMOTE_KEYS.contains(&key.as_str())).collect();
     if !udid.is_empty() && !lockdown.contains_key("UDID") {
         lockdown.insert("UDID".into(), udid.into());
     }
-    let lockdown = if LOCKDOWN_KEYS.iter().all(|key| lockdown.contains_key(*key)) {
+    let lockdown = if LOCKDOWN_KEYS.iter().all(|key| lockdown.contains_key(key)) {
         Some(xml(&lockdown)?)
     } else { None };
     Ok(PairingRecords { remote: xml(&remote)?, lockdown })

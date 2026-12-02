@@ -685,7 +685,7 @@ fn candidates(pick: Option<&str>, last: Option<&str>) -> Vec<String> {
     let shares_identity = |s: &str| s != POOL && s != WINDOWS_SERVER;
     let mut order: Vec<String> = last.iter().cloned().collect();
     if last.as_deref().is_some_and(|l| SERVERS.contains(&l) && shares_identity(l)) {
-        order.extend(SERVERS.iter().filter(|s| shares_identity(**s)).map(|s| s.to_string()));
+        order.extend(SERVERS.iter().filter(|s| shares_identity(s)).map(|s| s.to_string()));
     }
     order.extend(SERVERS.iter().map(|s| s.to_string()));
     let mut out: Vec<String> = Vec::new();

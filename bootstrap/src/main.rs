@@ -134,7 +134,7 @@ fn default_home() -> PathBuf {
 }
 
 enum Parsed {
-    Run(Args),
+    Run(Box<Args>),
     Help,
     Version,
 }
@@ -205,7 +205,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
     if args.certificate_password_file.is_some() && args.certificate.is_none() {
         return Err("--certificate-password-file requires --certificate".into());
     }
-    Ok(Parsed::Run(args))
+    Ok(Parsed::Run(Box::new(args)))
 }
 
 /// Kept narrow: Minis's terminal is an iPhone's, about 45 columns upright.
@@ -323,7 +323,7 @@ fn main() -> ExitCode {
             println!("siboot {VERSION}");
             return ExitCode::SUCCESS;
         }
-        Parsed::Run(args) => args,
+        Parsed::Run(args) => *args,
     };
 
     // Served before anything is shown, so the page gets every event.
@@ -707,7 +707,7 @@ mod tests {
 
     fn parse(line: &str) -> Args {
         match parse_args(line.split_whitespace().map(String::from)).unwrap() {
-            Parsed::Run(args) => args,
+            Parsed::Run(args) => *args,
             _ => panic!("not a run"),
         }
     }
