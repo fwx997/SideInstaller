@@ -242,36 +242,37 @@ iPhone's own service hasn't been tried, so siboot doesn't count on it.
 
 ## On mobile data
 
-On mobile data without Wi-Fi, iOS keeps the iPhone's pairing service closed:
-every connection LocalDevVPN carries to 10.7.0.1 is refused, on every port. In
-Airplane Mode, with LocalDevVPN still connected, the service is open again,
-and a tunnel opened then keeps working once mobile data is back. SideInstaller
-measured both on an iPhone 16 with iOS 27.2.1 on 2026-11-26, and has a Mobile
-Data Mode built on them; siboot has the same since 0.22.0, as a beta
+On mobile data without Wi-Fi, the iPhone's pairing service can temporarily
+refuse new connections. Other local services can still accept TCP connections.
+A pairing handshake confirms that the required service is ready. Airplane Mode
+with LocalDevVPN connected is one recovery option, and a tunnel opened that way
+can keep working after mobile data returns. SideInstaller measured this on an
+iPhone 16 with iOS 27.2.1 on 2026-11-26. siboot supports Mobile Data Mode as a beta
 ([`src/mobile.rs`](src/mobile.rs)).
 
 Open Minis's shell can't tell which network the iPhone is on: its netlink
 answers with an empty list, so there are no interfaces to read. siboot goes by
-what it can see instead. When step 1 finds every port refusing while Apple's
-sign-in server answers, it offers **Mobile Data Mode (beta)**, and says that
-Wi-Fi is the stable way, and the safer one. With a yes:
+what it can see instead. A complete port search that finds no pairing service
+while Apple's sign-in server answers offers **Mobile Data Mode (beta)**.
+After it is accepted:
 
-- A card asks for Airplane Mode (from Control Center, LocalDevVPN left
-  connected), and siboot carries on by itself once the iPhone takes a
-  connection. When the internet goes and the iPhone still refuses, siboot looks
-  on its other ports once more, then says mobile data isn't what stops it.
-- Pairing in Minis (step 2) and the tunnel (step 3) happen in Airplane Mode.
-  The pairing card says to leave it on. Whether Settings lists Pair with
-  siboot in Airplane Mode hasn't been seen on an iPhone yet.
-- Before signing in (step 4), a card asks for Airplane Mode off, and siboot
-  carries on once Apple's server answers. The tunnel from step 3 stays open
-  meanwhile.
+- Connection recovery starts with 15 seconds of automatic retries and a status
+  message. A successful pairing handshake continues immediately. If retries
+  remain unsuccessful, a card asks the user to check LocalDevVPN and explains
+  the optional Airplane Mode workaround. When internet access disappears while
+  the default port still refuses, siboot also searches the other ports again.
+- Pairing in Minis (step 2) and the tunnel (step 3) use the connection that
+  works. If the user turned on Airplane Mode, the pairing card asks them to
+  keep it on until internet access is needed.
+- Before signing in (step 4), unavailable internet is retried for 15 seconds.
+  Only a continued outage shows network recovery steps. The tunnel from step 3
+  stays open meanwhile.
 - Step 6 installs through that tunnel while it still answers (lockdownd gives
-  the iOS version within 8 s). When it has closed, siboot asks for Airplane
-  Mode again and opens a new one.
-- Any later dial the iPhone refuses asks for Airplane Mode again instead of
-  stopping, and at the end siboot says to turn Airplane Mode off if it's still
-  on. The run's log counts how often it asked, and whether the kept tunnel
+  the iOS version within 8 s). A closed tunnel uses the same automatic recovery
+  interval before asking for manual help.
+- Any later refused connection uses the same recovery flow. At the end, if
+  internet access is unavailable, siboot asks the user to restore any changed
+  network settings. The log counts how often help was shown, and whether the kept tunnel
   still answered.
 
 `siboot connect` and `siboot developer-mode` use it the same way, with no

@@ -74,9 +74,9 @@ pub const NOT_ANY_MORE: &str = "Nothing on this iPhone answers as its pairing se
      siboot paired it before, so it may have forgotten that pairing. siboot pairs it again, then \
      looks again.";
 
-pub const MOBILE_UNAVAILABLE: &str = "No pairing service answered after trying Airplane Mode. Keep \
-     LocalDevVPN connected and check Developer Mode. The pairing file is kept. Restore your \
-     network settings before trying again.";
+pub const MOBILE_UNAVAILABLE: &str = "The pairing service is still unavailable after retrying. \
+     Check LocalDevVPN and Developer Mode. The pairing file is kept. If you changed Airplane Mode, \
+     restore your network settings before trying again.";
 
 pub async fn run(args: &Args) -> Result<Checked> {
     let in_minis = crate::web::available() || std::env::var_os("SIBOOT_MINIS_BIN").is_some();

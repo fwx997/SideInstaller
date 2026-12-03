@@ -549,10 +549,9 @@ pub async fn run_host(
 }
 
 const READY_TITLE: &str = "Pair this iPhone with siboot";
-/// In Mobile Data Mode the iPhone only answers siboot in Airplane Mode, and
-/// pairing ends with siboot checking the new pairing with it.
-const AIRPLANE_NOTE: &str = "Mobile Data Mode: leave Airplane Mode on while you pair. siboot says \
-     when to turn it off.";
+/// Pairing ends by checking the new pairing through the working connection.
+const AIRPLANE_NOTE: &str = "If you turned on Airplane Mode, leave it on while pairing. siboot \
+     checks the connection automatically and tells you when internet access is needed.";
 const PLAYER_NOTE: &str = "When you start, a player opens over Minis. It plays silence, which \
      keeps Minis running while you're in Settings: leave it open. siboot closes it once you're \
      back.";
