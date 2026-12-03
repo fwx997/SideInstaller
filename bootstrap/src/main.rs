@@ -22,8 +22,8 @@
 //! keeps it in the terminal.
 //!
 //! On mobile data without Wi-Fi the iPhone refuses LocalDevVPN's
-//! connections: siboot then offers Mobile Data Mode (beta), which connects in
-//! Airplane Mode and signs with mobile data (mobile.rs).
+//! connections on some devices: siboot automatically rediscovers the service
+//! and preserves a working tunnel, without waiting for internet loss (mobile.rs).
 
 mod account;
 mod companion;

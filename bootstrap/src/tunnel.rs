@@ -222,35 +222,49 @@ async fn pair_verified(
     addr: SocketAddr,
     file: &mut RpPairingFile,
 ) -> Result<RemotePairingClient<RpPairingSocket<TcpStream>>> {
-    let stream = match dial(addr).await {
-        Ok(s) => s,
-        // On mobile data the iPhone refuses again once Airplane Mode is off:
-        // in Mobile Data Mode that asks for it again rather than stopping.
-        Err(e) if e.kind() == ErrorKind::ConnectionRefused && mobile::is_on() => {
-            ui::detail(&format!("{addr} refused: {e}"));
-            mobile::airplane_on(addr, mobile::On::Again).await?;
-            ui::activity(&format!("reaching this iPhone at {addr}"));
-            dial(addr)
-                .await
-                .map_err(|e| mobile::not_mobile_data(unreached(addr, &e)))?
-        }
-        Err(e) => return Err(unreached(addr, &e)),
-    };
+    let stream = connect_pairing(addr).await.map_err(keep_pairing)?;
     let mut rpc = RemotePairingClient::new(RpPairingSocket::new(stream), HOSTNAME);
-    step("greeting the iPhone", 10, rpc.attempt_pair_verify()).await?;
+    step("greeting the iPhone", 10, rpc.attempt_pair_verify()).await.map_err(keep_pairing)?;
     ui::activity("checking the pairing with it");
     match timeout(Duration::from_secs(15), rpc.validate_pairing(file)).await {
         Ok(Ok(())) => Ok(rpc),
         Ok(Err(e)) if e.requires_recent_unlock() => Err(Fail::recent_unlock()),
+        Ok(Err(e @ idevice::IdeviceError::Socket(_))) => Err(keep_pairing(Fail::new(
+            "The iPhone stopped answering while checking the pairing.", chain(&e),
+        ))),
         Ok(Err(e)) => Err(Fail::new(
             "This iPhone doesn't accept the pairing file (it was removed in Settings, or the \
              iPhone was reset). Run siboot again, and it pairs this iPhone again.",
             chain(&e),
         )),
-        Err(_) => Err(Fail::new(
+        Err(_) => Err(keep_pairing(Fail::new(
             "The iPhone stopped answering while checking the pairing.",
             "pair-verify timed out",
-        )),
+        ))),
+    }
+}
+
+fn keep_pairing(failure: Fail) -> Fail {
+    Fail { keep_pairing: true, ..failure }
+}
+
+async fn connect_pairing(addr: SocketAddr) -> Result<TcpStream> {
+    match dial(addr).await {
+        Ok(s) => Ok(s),
+        Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::TimedOut) => {
+            ui::detail(&format!("{addr} stopped answering: {e}"));
+            mobile::enable();
+            mobile::retry_connection(addr).await;
+            let mut device = crate::preflight::Device::new(addr);
+            let recovered = device.look(true).await?.ok_or_else(|| {
+                Fail::new(crate::preflight::MOBILE_UNAVAILABLE, device.missed())
+            })?;
+            ui::activity(&format!("reaching this iPhone at {recovered}"));
+            dial(recovered)
+                .await
+                .map_err(|e| mobile::not_mobile_data(unreached(recovered, &e)))
+        }
+        Err(e) => Err(unreached(addr, &e)),
     }
 }
 
@@ -269,10 +283,8 @@ fn unreached(addr: SocketAddr, e: &std::io::Error) -> Fail {
             refused: true,
             ..Fail::new(
                 format!(
-                    "This iPhone refused the connection at {addr}. On mobile data without Wi-Fi, \
-                     iOS refuses it: run siboot again, and it offers Mobile Data Mode (beta). \
-                     Otherwise turn on Developer Mode (Settings › Privacy & Security › Developer \
-                     Mode), or restart the iPhone and connect LocalDevVPN again."
+                    "This iPhone refused the connection at {addr}. Check LocalDevVPN and \
+                     Developer Mode, then try again. Cellular data is supported and the pairing file is kept."
                 ),
                 e.to_string(),
             )

@@ -49,7 +49,7 @@ async function checkPage(browser, name, viewport) {
     await page.goto('https://siboot.test/run/');
     assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
     await page.getByRole('heading', { name: '正在连接 siboot…' }).waitFor();
-    await emit(page, { t: 'header', version: '0.22.1-triple.3', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
+    await emit(page, { t: 'header', version: '0.22.1-triple.4', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
     await emit(page, { t: 'plan', steps: ['检查网络与安装包', '配对这台设备', '连接设备', '签名', '安装'] });
     await emit(page, { t: 'step', n: 1, title: '正在下载完整更新包' });
     await emit(page, { t: 'progress', label: '下载', bytes: true, done: 10 * 1048576, total: 20 * 1048576 });
@@ -112,19 +112,13 @@ async function checkPage(browser, name, viewport) {
     assert.equal(await page.locator('.guide').count(), 0);
     await page.getByText('正在自动恢复本机连接，请稍候', { exact: true }).waitFor();
     await page.screenshot({ path: path.join(output, 'siboot-' + name + '-automatic.png'), fullPage: true });
-    await emit(page, { t: 'status', text: '连接尚未恢复，请按下方提示操作' });
-    await emit(page, {
-      t: 'guide', title: '请检查本机连接',
-      steps: ['确认 LocalDevVPN 显示“已连接”。',
-        '若仅使用蜂窝数据，可打开控制中心，尝试开启飞行模式，并保持 Wi-Fi 关闭、LocalDevVPN 连接。',
-        '返回 Open Minis 后将自动继续。'],
-      notes: ['自动重试后仍未连通，请按下面的步骤检查。程序会持续检测，连接恢复后自动继续。'],
-    });
-    await page.getByRole('heading', { name: '请检查本机连接', exact: true }).waitFor();
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.screenshot({ path: path.join(output, 'siboot-' + name + '-manual-help.png'), fullPage: true });
-    await emit(page, { t: 'guide_end' });
+    await emit(page, { t: 'status', text: '正在其他端口查找本机配对服务' });
     assert.equal(await page.locator('.guide').count(), 0);
+    assert.equal(await page.getByRole('button', { name: '尝试蜂窝数据模式', exact: true }).count(), 0);
+    assert(!/下面的步骤|下方提示/.test(await page.locator('body').textContent()));
+    await emit(page, { t: 'done', summary: '本机配对服务已可连接' });
+    await emit(page, { t: 'step', n: 4, title: '登录 Apple 账户' });
+    await page.screenshot({ path: path.join(output, 'siboot-' + name + '-recovered.png'), fullPage: true });
     await emit(page, { t: 'status', text: '正在自动恢复互联网连接，请稍候' });
     await emit(page, {
       t: 'guide', title: '请恢复互联网连接',
@@ -144,8 +138,9 @@ async function checkPage(browser, name, viewport) {
     const request = page.waitForRequest(value => value.url().endsWith('/stop'));
     await page.getByRole('button', { name: '再次点击以停止', exact: true }).click();
     assert.deepEqual((await request).postDataJSON(), {});
-    await emit(page, { t: 'failure', advice: '已取消安装，配对文件已保留。', cause: '示例错误代码 17', took: '0:24' });
+    await emit(page, { t: 'failure', advice: '查找本机服务已超时并停止。请检查 LocalDevVPN 和开发者模式后重试，配对文件已保留。', cause: '示例错误代码 17', took: '1:00' });
     await page.getByRole('heading', { name: '✕ 已停止', exact: true }).waitFor();
+    assert.equal(await page.locator('.step[data-state=active]').count(), 0);
     await page.getByText('详细信息', { exact: true }).click();
     await page.getByText('示例错误代码 17', { exact: true }).waitFor();
     await page.screenshot({ path: path.join(output, 'siboot-' + name + '-stopped.png'), fullPage: true });

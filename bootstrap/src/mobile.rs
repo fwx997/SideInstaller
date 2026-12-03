@@ -1,19 +1,18 @@
 //! Mobile Data Mode (beta): siboot on mobile data, without Wi-Fi.
 //!
 //! On mobile data, the remote pairing listener can temporarily refuse new
-//! connections while other listeners remain open. Keep retrying the pairing
-//! handshake first. Airplane Mode is a manual recovery option when that fails.
+//! connections while other listeners remain open. Rediscover the pairing
+//! service after a short retry, even while cellular internet still works.
 //! Keep a working tunnel through sign-in and signing, then reuse it to install.
 //!
 //! Open Minis's shell can't see which network the iPhone is on: its netlink
 //! answers an empty dump, so there's no list of interfaces to read. siboot
 //! goes by what it can see instead. A complete search finding no pairing
-//! service while Apple's sign-in server answers is when it offers the mode.
+//! service enables connection preservation automatically, without a mode prompt.
 //! A pairing handshake or working internet confirms readiness, without
 //! claiming to know or change the phone's Airplane Mode setting.
 
 use std::future::Future;
-use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -24,12 +23,9 @@ use tokio::time::timeout;
 use crate::fail::{Fail, Result};
 use crate::{preflight, tunnel, ui};
 
-/// On from the user's yes to the end of the run. While it is, a refused dial
-/// asks for Airplane Mode again instead of failing, and the tunnel step 3
-/// opens is kept for step 6.
+/// Automatic recovery preserves the tunnel from step 3 for step 6.
 static ON: AtomicBool = AtomicBool::new(false);
-/// How often the run asked for Airplane Mode on, and off.
-static ASKED_ON: AtomicUsize = AtomicUsize::new(0);
+/// How often internet recovery needed guidance.
 static ASKED_OFF: AtomicUsize = AtomicUsize::new(0);
 /// What became of the tunnel kept through sign-in and signing: 0 not tried,
 /// 1 it still answered, 2 it had closed.
@@ -42,49 +38,15 @@ pub fn is_on() -> bool {
 /// A synchronous reminder, including exits that cannot await network cleanup.
 pub const RESTORE_NETWORK: &str = "若已开启飞行模式或关闭蜂窝数据，请恢复原设置。";
 
-const OFFER_TITLE: &str = "Try Mobile Data Mode (beta)?";
 const CONTROL_CENTER: &str = "Open Control Center: swipe down from the top-right corner of the screen.";
 const COME_BACK: &str = "Come back to Minis. siboot carries on by itself.";
 
-/// Asks whether to try the mode after a complete search found no pairing
-/// service while the internet works. True to go ahead, and the mode is on.
-pub fn offer(device: SocketAddr) -> bool {
-    ui::status("this iPhone refuses siboot: try Mobile Data Mode?");
-    let notes = [
-        format!(
-            "No pairing service answered at {}. If this iPhone is using only mobile data, \
-             iOS may keep that service closed. Try Mobile Data Mode to connect through LocalDevVPN.",
-            device.ip()
-        ),
-        "siboot first retries the connection automatically. If it still cannot connect, it \
-         shows how to check LocalDevVPN and try Airplane Mode. A working connection continues \
-         automatically."
-            .to_string(),
-        "Wi-Fi is the stable way, and the safer one. To use it, turn on Wi-Fi and run siboot \
-         again."
-            .to_string(),
-    ];
-    let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
-    let yes = ui::get_ready(OFFER_TITLE, &[], &notes, "Try Mobile Data Mode");
-    if yes {
-        ON.store(true, Ordering::Relaxed);
+/// Minis cannot reliably identify the physical network behind a VPN. This
+/// safe recovery policy works on either network and never asks for a choice.
+pub fn enable() {
+    if !ON.swap(true, Ordering::Relaxed) {
         ui::stop_note(RESTORE_NETWORK);
-        ui::note("Mobile Data Mode (beta) is on for this run.");
-    }
-    yes
-}
-
-/// The run stops where the user would rather use Wi-Fi. `refused` is what
-/// the iPhone said, for the log.
-pub fn declined(refused: Fail) -> Fail {
-    Fail {
-        advice: "Stopped, to use Wi-Fi instead: turn it on, then run siboot again. If this iPhone \
-                 is on Wi-Fi already, turn on Developer Mode (Settings › Privacy & Security › \
-                 Developer Mode), and if it's on, restart the iPhone, connect LocalDevVPN again \
-                 and run siboot again."
-            .into(),
-        by_user: true,
-        ..refused
+        ui::detail("automatic connection recovery enabled; the working tunnel will be kept");
     }
 }
 
@@ -102,24 +64,14 @@ pub fn not_mobile_data(f: Fail) -> Fail {
     }
 }
 
-/// Why Airplane Mode has to come on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum On {
-    /// The first connection of the run.
-    First,
-    /// A new connection, after the one siboot had closed or Airplane Mode
-    /// went off early.
-    Again,
-}
-
 /// What connection recovery observed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Seen {
     /// The iPhone answered the pairing protocol.
     Answers,
-    /// Internet is unavailable and the requested port still refuses.
-    /// Search other ports or complete first-time pairing next.
-    OfflineRefusing,
+    /// The old port is not ready. Discover other ports or pair first. This
+    /// decision must never depend on internet access disappearing.
+    Rediscover,
 }
 
 /// How the waits go: kept apart so tests can wait less.
@@ -130,8 +82,8 @@ pub struct Waits {
     pub dial: Duration,
     /// Between checks of the internet.
     pub online_every: Duration,
-    /// How long the iPhone may go on refusing once the internet has gone.
-    pub refusing_offline: Duration,
+    /// A brief retry of the old port before discovering its replacement.
+    pub rediscover: Duration,
     /// Give transient network changes time to recover before asking the user.
     pub automatic: Duration,
     /// How long siboot waits for the user at most.
@@ -139,116 +91,37 @@ pub struct Waits {
 }
 
 pub const WAITS: Waits = Waits {
-    dial_every: Duration::from_secs(1),
+    dial_every: Duration::from_secs(3),
     dial: Duration::from_secs(3),
-    online_every: Duration::from_secs(2),
-    refusing_offline: Duration::from_secs(8),
+    online_every: Duration::from_secs(5),
+    rediscover: Duration::from_secs(8),
     automatic: Duration::from_secs(15),
-    longest: Duration::from_secs(10 * 60),
+    longest: Duration::from_secs(60),
 };
 
-/// Retry the pairing handshake first, then explain manual recovery if needed.
-/// The caller dials again or searches other ports using the observed result.
-pub async fn airplane_on(addr: SocketAddr, why: On) -> Result<Seen> {
-    airplane_on_with(addr, why, &WAITS, online, show_connection_help).await
+/// Retry the previous endpoint briefly, then let discovery run unconditionally.
+/// No Apple requests, network-setting inference, or manual confirmation here.
+pub async fn retry_connection(addr: SocketAddr) -> Seen {
+    retry_connection_with(addr, &WAITS).await
 }
 
-fn show_connection_help(why: On) {
-    ASKED_ON.fetch_add(1, Ordering::Relaxed);
-    let notes: &[&str] = match why {
-        On::First => &["Automatic retries have not restored the connection. siboot keeps checking \
-                       while you follow these steps."],
-        On::Again => &["The previous connection closed. Automatic retries have not restored it, \
-                       so check the connection before continuing."],
-    };
-    ui::show_guide(
-        "Check the local connection",
-        &[
-            "Check that LocalDevVPN shows Connected.",
-            "If you are using only mobile data, open Control Center and try turning on Airplane \
-             Mode. Keep Wi-Fi off and LocalDevVPN connected.",
-            COME_BACK,
-        ],
-        notes,
-    );
-    ui::status("waiting for the local connection; follow the steps below");
-}
-
-pub async fn airplane_on_with<F, Fut, H>(
-    addr: SocketAddr,
-    why: On,
-    waits: &Waits,
-    online: F,
-    show_help: H,
-) -> Result<Seen>
-where
-    F: Fn() -> Fut,
-    Fut: Future<Output = bool>,
-    H: FnOnce(On),
-{
+async fn retry_connection_with(addr: SocketAddr, waits: &Waits) -> Seen {
     ui::status("restoring the local connection automatically; please wait");
-    let started = Instant::now();
-    let mut help = Some(show_help);
-    let mut checked: Option<Instant> = None;
-    let mut offline_since: Option<Instant> = None;
-    let mut vpn_said = false;
-    let seen = loop {
-        match timeout(waits.dial, TcpStream::connect(addr)).await {
-            Ok(Ok(stream)) => {
-                if matches!(timeout(waits.dial, preflight::handshake(stream)).await, Ok(Ok(_))) {
-                    break Ok(Seen::Answers);
-                }
+    let retry = async {
+        loop {
+            let attempt = async {
+                let stream = TcpStream::connect(addr).await.ok()?;
+                preflight::handshake(stream).await.ok()
+            };
+            if matches!(timeout(waits.dial, attempt).await, Ok(Some(_))) {
+                return Seen::Answers;
             }
-            Ok(Err(e)) if e.kind() == ErrorKind::ConnectionRefused => {}
-            other => {
-                // Not carried at all: LocalDevVPN reconnects when the network
-                // changes, and says so if it can't.
-                if !vpn_said {
-                    vpn_said = true;
-                    ui::detail(&match other {
-                        Ok(Err(e)) => format!("dialing {addr}: {e}"),
-                        _ => format!("dialing {addr}: no answer within {} s", waits.dial.as_secs()),
-                    });
-                }
-            }
+            tokio::time::sleep(waits.dial_every).await;
         }
-        if checked.is_none_or(|at| at.elapsed() >= waits.online_every) {
-            checked = Some(Instant::now());
-            if online().await {
-                offline_since = None;
-            } else {
-                offline_since.get_or_insert_with(Instant::now);
-            }
-        }
-        if offline_since.is_some_and(|since| since.elapsed() >= waits.refusing_offline) {
-            break Ok(Seen::OfflineRefusing);
-        }
-        if started.elapsed() >= waits.longest {
-            break Err(Fail::new(
-                format!(
-                    "The local connection did not recover within {} minutes. Check LocalDevVPN \
-                     and restore your network settings before trying again.",
-                    waits.longest.as_secs() / 60
-                ),
-                format!("{addr} did not answer the pairing protocol"),
-            ));
-        }
-        if started.elapsed() >= waits.automatic {
-            if let Some(show_help) = help.take() {
-                show_help(why);
-            }
-        }
-        tokio::time::sleep(waits.dial_every).await;
     };
-    if help.is_none() {
-        ui::guide_gone();
-    }
-    match &seen {
-        Ok(Seen::Answers) => ui::ok("This iPhone's pairing service is reachable"),
-        Ok(Seen::OfflineRefusing) => {
-            ui::detail(&format!("the internet has gone, but {addr} still refuses"))
-        }
-        Err(_) => {}
+    let seen = timeout(waits.rediscover, retry).await.unwrap_or(Seen::Rediscover);
+    if seen == Seen::Rediscover {
+        ui::detail(&format!("{addr} is not ready; rediscovering without waiting for internet loss"));
     }
     seen
 }
@@ -305,33 +178,32 @@ where
     Fut: Future<Output = bool>,
     H: FnOnce(Need),
 {
-    if !on || online().await {
+    if !on {
         return Ok(());
     }
-    ui::status("restoring internet access automatically; please wait");
     let started = Instant::now();
     let mut help = Some(show_help);
-    let outcome = loop {
-        tokio::time::sleep(waits.online_every).await;
-        if online().await {
-            break Ok(());
-        }
-        if started.elapsed() >= waits.longest {
-            break Err(Fail::new(
-                format!(
-                    "The internet didn't come back within {} minutes. Check mobile data or \
-                     Wi-Fi. If Airplane Mode is on, turn it off before trying again.",
-                    waits.longest.as_secs() / 60
-                ),
-                "Apple's sign-in server never answered",
-            ));
-        }
-        if started.elapsed() >= waits.automatic {
-            if let Some(show_help) = help.take() {
-                show_help(need);
+    let wait = async {
+        if online().await { return; }
+        ui::status("restoring internet access automatically; please wait");
+        loop {
+            tokio::time::sleep(waits.online_every).await;
+            if online().await { return; }
+            if started.elapsed() >= waits.automatic {
+                if let Some(show_help) = help.take() {
+                    show_help(need);
+                }
             }
         }
     };
+    let outcome = timeout(waits.longest, wait).await.map_err(|_| Fail::new(
+        format!(
+            "The internet didn't come back within {} minutes. Check mobile data or \
+             Wi-Fi. If Airplane Mode is on, turn it off before trying again.",
+            waits.longest.as_secs() / 60
+        ),
+        "Apple's sign-in server never answered",
+    ));
     if help.is_none() {
         ui::guide_gone();
     }
@@ -378,9 +250,8 @@ pub async fn wrap_up() {
         _ => "wasn't tried",
     };
     ui::record(&format!(
-        "      Mobile Data Mode: local connection help shown {} time(s), internet help shown {} time(s); the tunnel \
+        "      Automatic connection recovery: internet help shown {} time(s); the tunnel \
          kept through sign-in {kept}",
-        ASKED_ON.load(Ordering::Relaxed),
         ASKED_OFF.load(Ordering::Relaxed)
     ));
     if !online().await {
@@ -408,7 +279,7 @@ mod tests {
         dial_every: Duration::from_millis(20),
         dial: Duration::from_millis(200),
         online_every: Duration::from_millis(20),
-        refusing_offline: Duration::from_millis(150),
+        rediscover: Duration::from_millis(300),
         automatic: Duration::from_secs(1),
         longest: Duration::from_secs(5),
     };
@@ -420,7 +291,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn airplane_wait_continues_once_the_pairing_service_answers() {
+    async fn recovery_continues_once_the_pairing_service_answers() {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = socket.local_addr().unwrap();
@@ -430,15 +301,13 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(120)).await;
             crate::preflight::tests::serve_pairing(socket.listen(128).unwrap());
         });
-        let seen = airplane_on_with(addr, On::First, &QUICK, || async { true }, |_| {
-            panic!("A recovered connection must not ask for manual changes");
-        }).await;
-        assert_eq!(seen.unwrap(), Seen::Answers);
+        let seen = retry_connection_with(addr, &QUICK).await;
+        assert_eq!(seen, Seen::Answers);
         opened.await.unwrap();
     }
 
     #[tokio::test]
-    async fn an_unrelated_listener_cannot_finish_the_airplane_wait() {
+    async fn an_unrelated_listener_triggers_rediscovery_without_claiming_success() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -446,34 +315,35 @@ mod tests {
                 drop(stream);
             }
         });
-        let waits = Waits { longest: Duration::from_millis(200), ..QUICK };
-        let error = airplane_on_with(addr, On::First, &waits, || async { true }, |_| {})
-            .await
-            .unwrap_err();
-        assert!(error.advice.starts_with("The local connection did not recover"));
+        let seen = retry_connection_with(addr, &QUICK).await;
+        assert_eq!(seen, Seen::Rediscover);
         server.abort();
     }
 
     #[tokio::test]
-    async fn offline_and_still_refusing_hands_back_to_look_elsewhere() {
+    async fn refusal_rediscovery_does_not_require_internet_loss_or_manual_input() {
         let addr = closed_port().await;
-        let seen = airplane_on_with(addr, On::Again, &QUICK, || async { false }, |_| {
-            panic!("Offline rediscovery can proceed without a manual prompt");
-        }).await;
-        assert_eq!(seen.unwrap(), Seen::OfflineRefusing);
+        let seen = retry_connection_with(addr, &QUICK).await;
+        assert_eq!(seen, Seen::Rediscover);
     }
 
     #[tokio::test]
-    async fn the_wait_for_airplane_mode_ends() {
-        let addr = closed_port().await;
-        let waits = Waits {
-            longest: Duration::from_millis(200),
-            ..QUICK
-        };
-        let f = airplane_on_with(addr, On::First, &waits, || async { true }, |_| {})
-            .await
-            .unwrap_err();
-        assert!(f.advice.starts_with("The local connection did not recover"), "{}", f.advice);
+    async fn a_stuck_handshake_is_cancelled_at_the_rediscovery_deadline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 2048];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            let _ = stream.flush().await;
+            assert_eq!(stream.read(&mut request).await.unwrap(), 0, "deadline must close the pending socket");
+        });
+        let waits = Waits { dial: Duration::from_secs(5), rediscover: Duration::from_millis(100), ..QUICK };
+        let started = Instant::now();
+        assert_eq!(retry_connection_with(addr, &waits).await, Seen::Rediscover);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        timeout(Duration::from_secs(1), server).await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -515,24 +385,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn manual_connection_help_waits_then_shows_once_and_resumes() {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = socket.local_addr().unwrap();
-        let waits = Waits { automatic: Duration::from_millis(60), ..QUICK };
-        let shown = AtomicUsize::new(0);
-        let started = Instant::now();
-        let result = airplane_on_with(addr, On::Again, &waits, || async { true }, |why| {
-            assert_eq!(why, On::Again);
-            assert!(started.elapsed() >= waits.automatic);
-            shown.fetch_add(1, Ordering::Relaxed);
-            crate::preflight::tests::serve_pairing(socket.listen(128).unwrap());
-        }).await.unwrap();
-        assert_eq!(result, Seen::Answers);
-        assert_eq!(shown.load(Ordering::Relaxed), 1);
-    }
-
-    #[tokio::test]
     async fn manual_internet_help_waits_then_shows_once_and_resumes() {
         let waits = Waits { automatic: Duration::from_millis(60), ..QUICK };
         let shown = AtomicUsize::new(0);
@@ -562,15 +414,4 @@ mod tests {
         assert_eq!(other.advice, "Nothing answered.");
     }
 
-    #[test]
-    fn declining_stops_as_the_users_choice_and_keeps_the_cause() {
-        let refused = Fail {
-            refused: true,
-            ..Fail::new("The iPhone refused the connection.", "Connection refused (os error 61)")
-        };
-        let f = declined(refused);
-        assert!(f.by_user);
-        assert!(f.advice.starts_with("Stopped, to use Wi-Fi instead"));
-        assert_eq!(f.raw, "Connection refused (os error 61)");
-    }
 }

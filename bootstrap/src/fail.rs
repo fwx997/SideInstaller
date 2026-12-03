@@ -20,6 +20,8 @@ pub struct Fail {
     pub refused: bool,
     /// User presence is required; a saved pairing must not be replaced.
     pub needs_recent_unlock: bool,
+    /// A transport failure is not evidence that the saved pairing is invalid.
+    pub keep_pairing: bool,
 }
 
 impl Fail {
@@ -31,6 +33,7 @@ impl Fail {
             known: false,
             refused: false,
             needs_recent_unlock: false,
+            keep_pairing: false,
         }
     }
 

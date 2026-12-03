@@ -153,7 +153,7 @@ async fn verify_saved(verify: impl Future<Output = Result<()>>) -> Result<Option
             ui::ok("this iPhone accepts the pairing file saved on an earlier run");
             Ok(None)
         }
-        Err(f) if f.needs_recent_unlock => Err(f),
+        Err(f) if f.needs_recent_unlock || f.keep_pairing || f.by_user => Err(f),
         Err(f) => {
             ui::note("This iPhone doesn't accept the saved pairing file, so siboot pairs again.");
             ui::detail(&f.raw);
@@ -162,10 +162,6 @@ async fn verify_saved(verify: impl Future<Output = Result<()>>) -> Result<Option
     }
 }
 
-/// How long after a fruitless look siboot looks once more: the service may
-/// have started on a port the look had already passed.
-const LOOK_AGAIN: Duration = Duration::from_secs(3);
-
 /// The pairing service, once the iPhone has paired: on every port, since iOS
 /// may have only started it now, on whichever port it was handed. `paired`
 /// opens the advice when it isn't anywhere.
@@ -173,12 +169,7 @@ async fn find_once_paired(device: &mut Device, paired: &str) -> Result<SocketAdd
     if let Some(at) = device.look(true).await? {
         return Ok(at);
     }
-    ui::detail(&format!("looking once more in {} s", LOOK_AGAIN.as_secs()));
-    tokio::time::sleep(LOOK_AGAIN).await;
-    if let Some(at) = device.look(true).await? {
-        return Ok(at);
-    }
-    if let Some(at) = device.recover_mobile_data(false).await? {
+    if let Some(at) = device.recover_mobile_data().await? {
         return Ok(at);
     }
     if mobile::is_on() {
@@ -817,6 +808,16 @@ fn save(path: &Path, file: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_transport_outage_cannot_trigger_replacement_of_the_saved_pairing() {
+        let failure = Fail { keep_pairing: true, ..Fail::new("Local service unavailable", "connection reset") };
+        let result = verify_saved(async { Err(failure) }).await.unwrap_err();
+        assert!(result.keep_pairing);
+        assert_eq!(result.raw, "connection reset");
+        let rejected = Fail::new("Pairing rejected", "pair-verify failed");
+        assert!(verify_saved(async { Err(rejected) }).await.unwrap().is_some());
+    }
     use crate::fake_iphone;
 
     const QUICK_LIMITS: Limits = Limits {

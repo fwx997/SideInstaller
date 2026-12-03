@@ -252,15 +252,21 @@ iPhone 16 with iOS 27.2.1 on 2026-11-26. siboot supports Mobile Data Mode as a b
 
 Open Minis's shell can't tell which network the iPhone is on: its netlink
 answers with an empty list, so there are no interfaces to read. siboot goes by
-what it can see instead. A complete port search that finds no pairing service
-while Apple's sign-in server answers offers **Mobile Data Mode (beta)**.
-After it is accepted:
+what it can see instead. A missing pairing service enables connection recovery
+automatically, without a Wi-Fi/cellular choice or confirmation. A working
+internet connection must not prevent local service discovery.
 
-- Connection recovery starts with 15 seconds of automatic retries and a status
-  message. A successful pairing handshake continues immediately. If retries
-  remain unsuccessful, a card asks the user to check LocalDevVPN and explains
-  the optional Airplane Mode workaround. When internet access disappears while
-  the default port still refuses, siboot also searches the other ports again.
+- After returning from LocalDevVPN, the native foreground result and a local
+  refusal or reply allow discovery to proceed. A refusal proves only the route;
+  a complete RPPairing handshake is still required to select the service.
+- A failed endpoint is retried for at most eight seconds before rediscovery,
+  independent of internet connectivity. A verified saved port and native Bonjour
+  port hints precede a full sweep. All hints are verified at the requested VPN
+  address; another advertised device is never selected.
+- A fallback sweep has at most eight open probes, a two-millisecond minimum
+  between launches, and a hard 60-second deadline that cancels pending sockets.
+  There is no recurring whole-range scan or ten-minute connection loop. Recovery
+  no longer contacts Apple every two seconds merely to look for internet loss.
 - Pairing in Minis (step 2) and the tunnel (step 3) use the connection that
   works. If the user turned on Airplane Mode, the pairing card asks them to
   keep it on until internet access is needed.
@@ -268,16 +274,16 @@ After it is accepted:
   Only a continued outage shows network recovery steps. The tunnel from step 3
   stays open meanwhile.
 - Step 6 installs through that tunnel while it still answers (lockdownd gives
-  the iOS version within 8 s). A closed tunnel uses the same automatic recovery
-  interval before asking for manual help.
+  the iOS version within 8 s). A refused or timed-out endpoint is rediscovered,
+  and the new endpoint is used for pair verification and tunnel creation.
 - Any later refused connection uses the same recovery flow. At the end, if
   internet access is unavailable, siboot asks the user to restore any changed
-  network settings. The log counts how often help was shown, and whether the kept tunnel
-  still answered.
+  network settings. The log records whether the kept tunnel still answered.
+  A missing service alone does not discard or replace an existing pairing file.
 
 `siboot connect` and `siboot developer-mode` use it the same way, with no
-internet step. `siboot check` doesn't offer it, and plain output without the
-page can't ask, so both stop with advice that says what `siboot` offers.
+internet step. `siboot check` reports its diagnosis without starting recovery.
+Automatic connection recovery also works without an interactive page.
 
 ## More than one team
 

@@ -21,13 +21,14 @@ use std::future::Future;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::RangeInclusive;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use idevice::remote_pairing::{RemotePairingClient, RpPairingSocket};
 use idevice::IdeviceError;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{timeout, Instant};
 
 use crate::bridge::{Bridge, BridgeError};
 use crate::download::{self, Ipa};
@@ -105,7 +106,7 @@ pub async fn run(args: &Args) -> Result<Checked> {
     // unless siboot has paired this iPhone before, or this is a check, which
     // says all it finds.
     let further = args.command == Command::Check || args.pairing_path().exists();
-    let mut device = Device::new(args.device);
+    let mut device = Device::with_cache(args.device, &args.home);
     ui::activity(&format!("reaching this iPhone at {}", args.device));
     let first = probe_with_vpn(
         args.device,
@@ -118,7 +119,10 @@ pub async fn run(args: &Args) -> Result<Checked> {
         if args.command == Command::Check {
             return Err(kept(f));
         }
-        device.recover_mobile_data(online).await.map_err(kept)?;
+        device.recover_mobile_data().await.map_err(kept)?;
+        if args.pairing_path().exists() && device.answered().is_none() {
+            return Err(kept(Fail::new(MOBILE_UNAVAILABLE, device.missed())));
+        }
     }
     if args.command == Command::Check {
         ui::activity("checking that Open Minis can pair this iPhone");
@@ -178,11 +182,29 @@ pub struct Device {
     missed: String,
     /// The reachable port range was searched without a pairing handshake.
     searched: bool,
+    /// A successful port is a hint for the next run, never proof of readiness.
+    cache: Option<PathBuf>,
+    hinted: Vec<u16>,
+    native_discovery: bool,
 }
 
 impl Device {
     pub fn new(asked: SocketAddr) -> Self {
-        Self::with(asked, DYNAMIC_PORTS.collect(), &KNOCKS)
+        let mut device = Self::with(asked, DYNAMIC_PORTS.collect(), &KNOCKS);
+        device.native_discovery = true;
+        device
+    }
+
+    fn with_cache(asked: SocketAddr, home: &Path) -> Self {
+        let mut device = Self::new(asked);
+        let path = home.join("pairing-service-address");
+        let cached = std::fs::read_to_string(&path).ok()
+            .and_then(|value| value.trim().parse::<SocketAddr>().ok());
+        if let Some(at) = cached.filter(|at| at.ip() == asked.ip() && at.port() != asked.port()) {
+            device.hinted.push(at.port());
+        }
+        device.cache = Some(path);
+        device
     }
 
     fn with(asked: SocketAddr, ports: Vec<u16>, knocks: &'static Knocks) -> Self {
@@ -193,6 +215,9 @@ impl Device {
             at: None,
             missed: String::new(),
             searched: false,
+            cache: None,
+            hinted: Vec::new(),
+            native_discovery: false,
         }
     }
 
@@ -229,8 +254,8 @@ impl Device {
         if let Some(at) = self.at {
             return Ok(Some(at));
         }
-        let ports = self.ports.iter().copied();
-        match reach_from(self.asked, first, ports, self.knocks, further).await? {
+        let result = self.reach_with_hints(first, further).await?;
+        match result {
             Reached::At(at, found) => {
                 ui::ok(&format!(
                     "this iPhone answers on {at} (RPPairing, wire protocol {})",
@@ -240,6 +265,10 @@ impl Device {
                     ui::detail(&format!("it calls itself \"{name}\""));
                 }
                 self.at = Some(at);
+                if let Some(path) = &self.cache {
+                    // A failure to cache cannot invalidate a working handshake.
+                    let _ = std::fs::write(path, at.to_string());
+                }
                 Ok(Some(at))
             }
             Reached::Nowhere { missed, searched } => {
@@ -250,6 +279,38 @@ impl Device {
         }
     }
 
+    async fn reach_with_hints(
+        &mut self,
+        first: std::result::Result<Found, Miss>,
+        further: bool,
+    ) -> Result<Reached> {
+        if first.is_ok() || matches!(&first, Err(Miss::Unreachable(_))) {
+            return reach_from(self.asked, first, [], self.knocks, further).await;
+        }
+        if let Some(found) = self.check_hints().await {
+            return Ok(found);
+        }
+        if self.native_discovery {
+            self.hinted = Bridge::from_env().pairing_ports().await;
+            if let Some(found) = self.check_hints().await {
+                return Ok(found);
+            }
+        }
+        reach_from(self.asked, first, self.ports.iter().copied(), self.knocks, further).await
+    }
+
+    async fn check_hints(&self) -> Option<Reached> {
+        for port in self.hinted.iter().copied().filter(|p| *p != self.asked.port() && *p != LOCKDOWN_PORT) {
+            let addr = SocketAddr::new(self.asked.ip(), port);
+            let (_, result) = knock(addr, self.knocks.connect, self.knocks.answer).await;
+            if let Knock::Answered(found) = result {
+                ui::detail(&format!("pairing service hint verified at {addr}; full sweep skipped"));
+                return Some(Reached::At(addr, found));
+            }
+        }
+        None
+    }
+
     /// An unrelated listener can remain open on cellular. Only a pairing
     /// handshake proves the service is available after a complete search.
     pub fn missing_service(&self) -> Option<Fail> {
@@ -258,9 +319,8 @@ impl Device {
         }
         Some(Fail::new(
             format!(
-                "No port at {} answers as this iPhone's pairing service. If this iPhone is \
-                 using only mobile data, try Mobile Data Mode (beta). Otherwise check \
-                 Developer Mode and LocalDevVPN, then run siboot again.",
+                "No port at {} answers as this iPhone's pairing service. Automatic recovery \
+                 supports cellular data. Check Developer Mode and LocalDevVPN if it still fails.",
                 self.asked.ip()
             ),
             self.missed.clone(),
@@ -269,20 +329,11 @@ impl Device {
 
     /// Used before re-pairing and after a new pairing, while the saved file
     /// is still available for verification once the listener comes back.
-    pub async fn recover_mobile_data(&mut self, internet_checked: bool) -> Result<Option<SocketAddr>> {
-        let Some(failure) = self.missing_service() else { return Ok(self.at) };
-        if mobile::is_on() {
-            return Err(Fail::new(MOBILE_UNAVAILABLE, failure.raw));
-        }
-        if !ui::interactive() || !(internet_checked || mobile::online().await) {
-            return Err(failure);
-        }
+    pub async fn recover_mobile_data(&mut self) -> Result<Option<SocketAddr>> {
         let addr = self.asked;
         self.recover_mobile_with(async move {
-            if !mobile::offer(addr) {
-                return Err(mobile::declined(failure));
-            }
-            mobile::airplane_on(addr, mobile::On::First).await?;
+            mobile::enable();
+            mobile::retry_connection(addr).await;
             Ok(())
         })
         .await
@@ -526,7 +577,7 @@ enum Miss {
 // Open Minis registers `minis`. LocalDevVPN adds :// to this callback scheme.
 const ENABLE_VPN_URL: &str = "localdevvpn://enable?scheme=minis";
 const VPN_WAIT: Duration = Duration::from_secs(120);
-const VPN_POLL: Duration = Duration::from_millis(500);
+const VPN_POLL: Duration = Duration::from_secs(2);
 
 /// Get the route ready before the port search or the optional mobile-data
 /// flow. A missing VPN can be opened by Minis after the IPA is downloaded.
@@ -593,7 +644,7 @@ async fn recover_vpn(
         Ok(outcome) => outcome,
         Err(_) => Err(Miss::Unreachable(Fail::new(
             "The connection still isn't ready. Unlock this iPhone, check that LocalDevVPN \
-             shows Connected and Wi-Fi is on, then return to Open Minis and run siboot again.",
+             shows Connected, then return to Open Minis and run siboot again. Cellular data is supported.",
             format!("VPN recovery timed out after {} s; {last_error}", wait.as_secs()),
         ))),
     }
@@ -662,12 +713,19 @@ struct Knocks {
     connect: Duration,
     /// The pairing service answers its handshake within milliseconds.
     answer: Duration,
+    /// Give the emulated socket bridge time between launches, even when a
+    /// closed port refuses immediately. A lower width alone cannot rate limit.
+    launch_every: Duration,
+    /// A whole sweep has one deadline, including silent handshakes and retries.
+    longest: Duration,
 }
 
 const KNOCKS: Knocks = Knocks {
-    width: 32,
+    width: 8,
     connect: Duration::from_secs(2),
     answer: Duration::from_secs(3),
+    launch_every: Duration::from_millis(2),
+    longest: Duration::from_secs(60),
 };
 
 /// This many connections in a row that neither refuse nor connect: the route
@@ -694,6 +752,16 @@ enum Search {
 /// Knock on each of `ports` at `ip`, `width` at a time, in order, until one
 /// answers as the pairing service.
 async fn search(ip: IpAddr, ports: Vec<u16>, knocks: &Knocks) -> Search {
+    match timeout(knocks.longest, search_within(ip, ports, knocks)).await {
+        Ok(result) => result,
+        Err(_) => Search::Stopped(Fail::new(
+            "The local service search timed out and has stopped. Check LocalDevVPN and Developer Mode, then try again. The pairing file is kept.",
+            format!("service search stopped after {} s; pending connections cancelled", knocks.longest.as_secs()),
+        )),
+    }
+}
+
+async fn search_within(ip: IpAddr, ports: Vec<u16>, knocks: &Knocks) -> Search {
     let total = ports.len().max(1);
     let mut queue = VecDeque::from(ports);
     let mut running = JoinSet::new();
@@ -701,10 +769,13 @@ async fn search(ip: IpAddr, ports: Vec<u16>, knocks: &Knocks) -> Search {
     let (mut settled, mut shown) = (0usize, None);
     let mut open = Vec::new();
     let (mut silent, mut busy) = (0usize, 0usize);
+    let mut next_launch = Instant::now();
     loop {
         while running.len() < width {
             let Some(port) = queue.pop_front() else { break };
+            tokio::time::sleep_until(next_launch).await;
             running.spawn(knock(SocketAddr::new(ip, port), knocks.connect, knocks.answer));
+            next_launch = Instant::now() + knocks.launch_every;
         }
         // Leaving early drops the set, which aborts the knocks still out.
         let Some(joined) = running.join_next().await else {
@@ -858,6 +929,8 @@ pub(super) mod tests {
         width: 32,
         connect: Duration::from_secs(2),
         answer: Duration::from_millis(300),
+        launch_every: Duration::ZERO,
+        longest: Duration::from_secs(5),
     };
 
     async fn listener() -> (TcpListener, u16) {
@@ -1116,7 +1189,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_complete_search_can_offer_the_optional_mobile_data_flow() {
+    async fn a_complete_search_can_start_automatic_connection_recovery() {
         let first = local(closed_port().await);
         let result = reach(first, [closed_port().await], &QUICK, true, None).await;
         assert!(matches!(result, Ok(Reached::Nowhere { searched: true, .. })));
@@ -1189,7 +1262,7 @@ pub(super) mod tests {
         let mut device = Device::with(local(first), vec![closed, closed], &QUICK);
         assert_eq!(device.look(false).await.unwrap(), None);
         let f = device.missing_service().expect("no pairing service");
-        assert!(f.advice.contains("Mobile Data Mode"), "{}", f.advice);
+        assert!(f.advice.contains("cellular data"), "{}", f.advice);
         assert!(f.raw.contains("2 knocked on"), "{}", f.raw);
 
         // The user's cellular log had an unrelated listener on 55154.
@@ -1230,6 +1303,95 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn vpn_return_rediscovers_a_moved_service_without_waiting_for_internet_loss() {
+        let (home, bridge) = vpn_stub();
+        let old = tokio::net::TcpSocket::new_v4().unwrap();
+        old.bind(local(0)).unwrap();
+        let addr = old.local_addr().unwrap();
+        let moved = tokio::net::TcpSocket::new_v4().unwrap();
+        moved.bind(local(0)).unwrap();
+        let moved_addr = moved.local_addr().unwrap();
+        let pairing = home.join("existing-pairing");
+        std::fs::write(&pairing, "keep this saved pairing").unwrap();
+        // Native open succeeds and Minis is back. A refusal proves the route,
+        // but the service has not started at its new port yet.
+        let first = recover_vpn(addr, &bridge, "VPN was off", VPN_WAIT, VPN_POLL).await;
+        assert!(matches!(first, Err(Miss::Refused(_))));
+        let mut device = Device::with(addr, vec![moved_addr.port(), other_service().await], &QUICK);
+        assert_eq!(device.look_after(first, true).await.unwrap(), None);
+        let opens = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            serve_pairing(moved.listen(128).unwrap());
+        });
+        // Production retry: the original port stays closed and no internet
+        // outage or user input is supplied. The old 10-minute gate times out
+        // this regression; the new path must use the moved port.
+        let result = timeout(Duration::from_secs(12), device.recover_mobile_with(async {
+            mobile::retry_connection(addr).await;
+            Ok(())
+        })).await.expect("VPN return cannot wait for internet loss").unwrap();
+        assert_eq!(result, Some(moved_addr));
+        assert_eq!(device.answered(), Some(moved_addr));
+        assert_eq!(std::fs::read_to_string(pairing).unwrap(), "keep this saved pairing");
+        let calls = std::fs::read_to_string(home.join("minis-calls.log")).unwrap();
+        assert_eq!(calls.lines().filter(|l| l.starts_with("apple-open ")).count(), 1);
+        opens.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn verified_cached_port_skips_the_full_sweep_and_rejects_a_stale_hint() {
+        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+        reserved.bind(local(0)).unwrap();
+        let asked = reserved.local_addr().unwrap();
+        let service = pairing_service().await;
+        let mut device = Device::with(asked, vec![other_service().await; MOST_OPEN + 1], &QUICK);
+        device.hinted = vec![other_service().await, service];
+        assert_eq!(device.look(true).await.unwrap(), Some(local(service)));
+        // If any full sweep ran, too many unrelated listeners would stop it.
+        assert_eq!(device.answered(), Some(local(service)));
+    }
+
+    #[tokio::test]
+    async fn a_fast_refusal_cannot_turn_the_search_into_an_unpaced_socket_loop() {
+        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+        reserved.bind(local(0)).unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        let knocks = Knocks { launch_every: Duration::from_millis(10), ..QUICK };
+        let started = Instant::now();
+        let result = search(local(port).ip(), vec![port; 20], &knocks).await;
+        assert!(matches!(result, Search::NotFound { .. }));
+        assert!(started.elapsed() >= Duration::from_millis(190));
+    }
+
+    #[tokio::test]
+    async fn a_search_deadline_cancels_every_open_handshake() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let (listener, port) = listener().await;
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicUsize::new(0));
+        let (a, c) = (Arc::clone(&accepted), Arc::clone(&closed));
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                a.fetch_add(1, Ordering::Relaxed);
+                let c = Arc::clone(&c);
+                tokio::spawn(async move {
+                    let mut bytes = [0; 2048];
+                    while stream.read(&mut bytes).await.unwrap_or(0) != 0 {}
+                    c.fetch_add(1, Ordering::Relaxed);
+                });
+            }
+        });
+        let knocks = Knocks { width: 4, answer: Duration::from_secs(10), longest: Duration::from_millis(100), ..QUICK };
+        assert!(matches!(search(local(port).ip(), vec![port; 100], &knocks).await, Search::Stopped(_)));
+        timeout(Duration::from_secs(1), async {
+            while closed.load(Ordering::Relaxed) < 4 { tokio::time::sleep(Duration::from_millis(5)).await; }
+        }).await.expect("cancelled scans must close their sockets");
+        assert_eq!(accepted.load(Ordering::Relaxed), 4);
+        assert_eq!(closed.load(Ordering::Relaxed), 4);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn recovery_keeps_pairing_available_when_no_service_has_started() {
         let addr = local(closed_port().await);
         let other = other_service().await;
@@ -1241,13 +1403,13 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn declining_mobile_recovery_keeps_the_original_failure() {
+    async fn cancelled_mobile_recovery_keeps_the_original_failure() {
         let addr = local(closed_port().await);
         let mut device = Device::with(addr, vec![other_service().await], &QUICK);
         assert_eq!(device.look(true).await.unwrap(), None);
         let failure = device.missing_service().unwrap();
         let error = device
-            .recover_mobile_with(async { Err(mobile::declined(failure)) })
+            .recover_mobile_with(async { Err(Fail { by_user: true, ..failure }) })
             .await
             .unwrap_err();
         assert!(error.by_user);
@@ -1267,7 +1429,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn an_incomplete_search_does_not_offer_mobile_recovery() {
+    async fn an_incomplete_search_leaves_first_pairing_available() {
         let addr = local(resetting_service().await);
         let mut device = Device::with(addr, vec![other_service().await], &QUICK);
         assert_eq!(device.look(false).await.unwrap(), None);

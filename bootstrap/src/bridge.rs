@@ -29,6 +29,7 @@ use tokio::process::Command;
 /// What a pairable host advertises, and what iOS 27's Settings › Developer Mode
 /// lists "Pair with …" entries by.
 pub const PAIRABLE_HOST_TYPE: &str = "_remotepairing-pairable-host._tcp";
+const PAIRING_SERVICE_TYPE: &str = "_remotepairing._tcp";
 
 /// The bridge answers within 75 s or gives up itself; `advertise` within 8 s.
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
@@ -249,6 +250,31 @@ impl Bridge {
             .ok_or_else(|| BridgeError::Unreadable("minis-bonjour omitted app_in_background".into()))
     }
 
+    /// Native Bonjour can find a moved pairing port without an emulated
+    /// 16,382-port sweep. These are hints only: callers still handshake at
+    /// the requested iPhone's VPN address, never at another advertised host.
+    pub async fn pairing_ports(&self) -> Vec<u16> {
+        let mut ports = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(8), self.collect_pairing_ports(&mut ports)).await;
+        ports.sort_unstable();
+        ports.dedup();
+        ports
+    }
+
+    async fn collect_pairing_ports(&self, ports: &mut Vec<u16>) -> Result<(), BridgeError> {
+        let data = self.call("minis-bonjour", &["browse", PAIRING_SERVICE_TYPE, "--timeout", "1"]).await?;
+        let services = data.get("services").and_then(Value::as_array);
+        for service in services.into_iter().flatten().take(4) {
+            let Some(name) = service.get("name").and_then(Value::as_str) else { continue };
+            let args = ["resolve", name, "--type", PAIRING_SERVICE_TYPE, "--timeout", "1"];
+            let Ok(data) = self.call("minis-bonjour", &args).await else { continue };
+            if let Some(port) = resolved_port(&data) {
+                ports.push(port);
+            }
+        }
+        Ok(())
+    }
+
     /// Publish `service_type` as `name`, forwarding to `port` inside the shell.
     /// The returned guard withdraws it when dropped.
     pub async fn advertise(
@@ -360,6 +386,16 @@ impl Bridge {
     }
 }
 
+fn resolved_port(data: &Value) -> Option<u16> {
+    if !data.get("connected")?.as_bool()? {
+        return None;
+    }
+    // NWEndpoint renders IPv4 as host:port and IPv6 paths may use %scope.port.
+    let endpoint = data.get("path")?.get("remote")?.as_str()?;
+    let (_, value) = endpoint.rsplit_once([':', '.'])?;
+    value.parse::<u16>().ok().filter(|port| *port != 0)
+}
+
 /// A live advertisement. Withdrawn by `stop`, or by `Drop` if a step fails or
 /// the run is interrupted first: a leftover "Pair with …" entry would pair the
 /// iPhone with a host that's no longer listening.
@@ -436,6 +472,19 @@ pub fn parse_envelope(stdout: &[u8], stderr: &[u8]) -> Result<Value, BridgeError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_service_hints_require_a_connected_endpoint() {
+        for endpoint in ["10.0.0.3:55021", "fe80::123%en0.55021", "[fe80::123%en0]:55021"] {
+            let data = serde_json::json!({"connected": true, "path": {"remote": endpoint}});
+            assert_eq!(resolved_port(&data), Some(55021));
+        }
+        for endpoint in ["10.0.0.3:0", "10.0.0.3:65536", "invalid"] {
+            let data = serde_json::json!({"connected": true, "path": {"remote": endpoint}});
+            assert_eq!(resolved_port(&data), None);
+        }
+        assert_eq!(resolved_port(&serde_json::json!({"connected": false, "path": {"remote": "10.0.0.3:55021"}})), None);
+    }
 
     #[test]
     fn data_comes_out_of_a_good_envelope() {
