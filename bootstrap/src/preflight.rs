@@ -1140,7 +1140,11 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn a_refused_port_sends_siboot_looking_for_the_service() {
-        let (first, closed) = (closed_port().await, closed_port().await);
+        let first = closed_port().await;
+        // Keep the refused port reserved while parallel tests open listeners.
+        let closed_socket = tokio::net::TcpSocket::new_v4().unwrap();
+        closed_socket.bind(local(0)).unwrap();
+        let closed = closed_socket.local_addr().unwrap().port();
         let (silent, other, service) =
             (silent_service().await, other_service().await, pairing_service().await);
         let mut ports = vec![closed; 200];
@@ -1203,7 +1207,9 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn missing_service_can_recover_after_the_network_changes() {
-        let addr = local(closed_port().await);
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(local(0)).unwrap();
+        let addr = socket.local_addr().unwrap();
         let other = other_service().await;
         let mut device = Device::with(addr, vec![other], &QUICK);
         let timed_out = Err(Miss::Silent(Fail::new("default port timed out", "8 s timeout")));
@@ -1214,7 +1220,7 @@ pub(super) mod tests {
         assert_eq!(device.look(true).await.unwrap(), None);
         let answered = device
             .recover_mobile_with(async {
-                serve_pairing(TcpListener::bind(addr).await.unwrap());
+                serve_pairing(socket.listen(128).unwrap());
                 Ok(())
             })
             .await

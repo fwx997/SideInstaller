@@ -421,13 +421,14 @@ mod tests {
 
     #[tokio::test]
     async fn airplane_wait_continues_once_the_pairing_service_answers() {
-        let addr = closed_port().await;
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap();
         // The listener comes up a little later, as remotepairingd's does once
         // Airplane Mode is on.
         let opened = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(120)).await;
-            let listener = TcpListener::bind(addr).await.unwrap();
-            crate::preflight::tests::serve_pairing(listener);
+            crate::preflight::tests::serve_pairing(socket.listen(128).unwrap());
         });
         let seen = airplane_on_with(addr, On::First, &QUICK, || async { true }, |_| {
             panic!("A recovered connection must not ask for manual changes");
@@ -515,7 +516,9 @@ mod tests {
 
     #[tokio::test]
     async fn manual_connection_help_waits_then_shows_once_and_resumes() {
-        let addr = closed_port().await;
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap();
         let waits = Waits { automatic: Duration::from_millis(60), ..QUICK };
         let shown = AtomicUsize::new(0);
         let started = Instant::now();
@@ -523,9 +526,7 @@ mod tests {
             assert_eq!(why, On::Again);
             assert!(started.elapsed() >= waits.automatic);
             shown.fetch_add(1, Ordering::Relaxed);
-            let listener = std::net::TcpListener::bind(addr).unwrap();
-            listener.set_nonblocking(true).unwrap();
-            crate::preflight::tests::serve_pairing(TcpListener::from_std(listener).unwrap());
+            crate::preflight::tests::serve_pairing(socket.listen(128).unwrap());
         }).await.unwrap();
         assert_eq!(result, Seen::Answers);
         assert_eq!(shown.load(Ordering::Relaxed), 1);
