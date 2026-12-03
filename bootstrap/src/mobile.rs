@@ -1,8 +1,8 @@
 //! Mobile Data Mode (beta): siboot on mobile data, without Wi-Fi.
 //!
 //! On mobile data alone, iOS keeps the iPhone's remote pairing listener
-//! closed, so every connection LocalDevVPN carries to 10.7.0.1 is refused, on
-//! every port. In Airplane Mode, with LocalDevVPN still connected, the
+//! closed. Other listeners may still accept connections through LocalDevVPN,
+//! while none answers the pairing protocol. In Airplane Mode, with LocalDevVPN connected, the
 //! listener is open again, and a tunnel opened then keeps working once mobile
 //! data is back (measured with SideInstaller on an iPhone 16, iOS 27.2.1, on
 //! 2026-11-26; SideInstaller's Mobile Data Mode is the same idea). So siboot
@@ -12,9 +12,9 @@
 //!
 //! Open Minis's shell can't see which network the iPhone is on: its netlink
 //! answers an empty dump, so there's no list of interfaces to read. siboot
-//! goes by what it can see instead. The iPhone refusing every port while
-//! Apple's sign-in server answers is when it offers the mode; the iPhone
-//! taking a connection is how it knows Airplane Mode is on; Apple's server
+//! goes by what it can see instead. A complete search finding no pairing
+//! service while Apple's sign-in server answers is when it offers the mode; the iPhone
+//! answering the pairing protocol is when it can continue; Apple's server
 //! answering again is how it knows Airplane Mode is off.
 
 use std::future::Future;
@@ -27,7 +27,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::fail::{Fail, Result};
-use crate::{tunnel, ui};
+use crate::{preflight, tunnel, ui};
 
 /// On from the user's yes to the end of the run. While it is, a refused dial
 /// asks for Airplane Mode again instead of failing, and the tunnel step 3
@@ -51,14 +51,14 @@ const OFFER_TITLE: &str = "Try Mobile Data Mode (beta)?";
 const CONTROL_CENTER: &str = "Open Control Center: swipe down from the top-right corner of the screen.";
 const COME_BACK: &str = "Come back to Minis. siboot carries on by itself.";
 
-/// Asks whether to try the mode, once the iPhone at `device` refused every
-/// port while the internet works. True to go ahead, and the mode is on.
+/// Asks whether to try the mode after a complete search found no pairing
+/// service while the internet works. True to go ahead, and the mode is on.
 pub fn offer(device: SocketAddr) -> bool {
     ui::status("this iPhone refuses siboot: try Mobile Data Mode?");
     let notes = [
         format!(
-            "This iPhone refused siboot at {} and on every other port. If it's on mobile data, \
-             not Wi-Fi, that's why: iOS doesn't accept new connections from LocalDevVPN then.",
+            "No pairing service answered at {}. If this iPhone is using only mobile data, \
+             iOS may keep that service closed. Try Mobile Data Mode to connect through LocalDevVPN.",
             device.ip()
         ),
         "Mobile Data Mode works around that with Airplane Mode: you turn it on while siboot \
@@ -120,7 +120,7 @@ pub enum On {
 /// What the wait for Airplane Mode saw.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Seen {
-    /// The iPhone took a connection.
+    /// The iPhone answered the pairing protocol.
     Answers,
     /// The internet went (Airplane Mode is on), but the iPhone still
     /// refuses: its pairing service is on another port, or not there at all.
@@ -183,7 +183,11 @@ where
     let mut vpn_said = false;
     let seen = loop {
         match timeout(waits.dial, TcpStream::connect(addr)).await {
-            Ok(Ok(_)) => break Ok(Seen::Answers),
+            Ok(Ok(stream)) => {
+                if matches!(timeout(waits.dial, preflight::handshake(stream)).await, Ok(Ok(_))) {
+                    break Ok(Seen::Answers);
+                }
+            }
             Ok(Err(e)) if e.kind() == ErrorKind::ConnectionRefused => {}
             other => {
                 // Not carried at all: LocalDevVPN reconnects when the network
@@ -223,7 +227,7 @@ where
     };
     ui::guide_gone();
     match &seen {
-        Ok(Seen::Answers) => ui::ok("Airplane Mode is on, and this iPhone takes the connection"),
+        Ok(Seen::Answers) => ui::ok("This iPhone's pairing service is reachable"),
         Ok(Seen::OfflineRefusing) => {
             ui::detail(&format!("the internet has gone, but {addr} still refuses"))
         }
@@ -380,18 +384,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn airplane_mode_is_on_once_the_iphone_takes_the_connection() {
+    async fn airplane_wait_continues_once_the_pairing_service_answers() {
         let addr = closed_port().await;
         // The listener comes up a little later, as remotepairingd's does once
         // Airplane Mode is on.
         let opened = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(120)).await;
             let listener = TcpListener::bind(addr).await.unwrap();
-            let _ = listener.accept().await;
+            crate::preflight::tests::serve_pairing(listener);
         });
         let seen = airplane_on_with(addr, On::First, &QUICK, || async { true }).await;
         assert_eq!(seen.unwrap(), Seen::Answers);
         opened.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_listener_cannot_finish_the_airplane_wait() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+        let waits = Waits { longest: Duration::from_millis(200), ..QUICK };
+        let error = airplane_on_with(addr, On::First, &waits, || async { true })
+            .await
+            .unwrap_err();
+        assert!(error.advice.starts_with("Airplane Mode didn't come on"));
+        server.abort();
     }
 
     #[tokio::test]

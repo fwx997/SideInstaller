@@ -178,6 +178,12 @@ async fn find_once_paired(device: &mut Device, paired: &str) -> Result<SocketAdd
     if let Some(at) = device.look(true).await? {
         return Ok(at);
     }
+    if let Some(at) = device.recover_mobile_data(false).await? {
+        return Ok(at);
+    }
+    if mobile::is_on() {
+        return Err(Fail::new(crate::preflight::MOBILE_UNAVAILABLE, device.missed()));
+    }
     Err(Fail::new(
         format!(
             "{paired}, but nothing on it answers as its pairing service, so siboot can't use the \

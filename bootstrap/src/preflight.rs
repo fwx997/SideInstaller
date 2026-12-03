@@ -17,6 +17,7 @@
 //! wherever it answered.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::RangeInclusive;
@@ -73,6 +74,10 @@ pub const NOT_ANY_MORE: &str = "Nothing on this iPhone answers as its pairing se
      siboot paired it before, so it may have forgotten that pairing. siboot pairs it again, then \
      looks again.";
 
+pub const MOBILE_UNAVAILABLE: &str = "No pairing service answered after trying Airplane Mode. Keep \
+     LocalDevVPN connected and check Developer Mode. The pairing file is kept. Restore your \
+     network settings before trying again.";
+
 pub async fn run(args: &Args) -> Result<Checked> {
     let in_minis = crate::web::available() || std::env::var_os("SIBOOT_MINIS_BIN").is_some();
     let bridge = Bridge::from_env();
@@ -109,21 +114,11 @@ pub async fn run(args: &Args) -> Result<Checked> {
     )
     .await;
     device.look_after(first, further).await.map_err(kept)?;
-    if let Some(f) = device.refused_everywhere() {
-        if args.command == Command::Check
-            || !ui::interactive()
-            || !(online || mobile::online().await)
-        {
+    if let Some(f) = device.missing_service() {
+        if args.command == Command::Check {
             return Err(kept(f));
         }
-        if !mobile::offer(args.device) {
-            return Err(mobile::declined(f));
-        }
-        mobile::airplane_on(args.device, mobile::On::First).await?;
-        device.look(true).await.map_err(mobile::not_mobile_data)?;
-        if let Some(f) = device.refused_everywhere() {
-            return Err(mobile::not_mobile_data(f));
-        }
+        device.recover_mobile_data(online).await.map_err(kept)?;
     }
     if args.command == Command::Check {
         ui::activity("checking that Open Minis can pair this iPhone");
@@ -181,8 +176,8 @@ pub struct Device {
     /// What answered instead, the last time nothing answered as it, for the
     /// log.
     missed: String,
-    /// The last look found every port refusing.
-    refused: bool,
+    /// The reachable port range was searched without a pairing handshake.
+    searched: bool,
 }
 
 impl Device {
@@ -197,7 +192,7 @@ impl Device {
             knocks,
             at: None,
             missed: String::new(),
-            refused: false,
+            searched: false,
         }
     }
 
@@ -247,34 +242,63 @@ impl Device {
                 self.at = Some(at);
                 Ok(Some(at))
             }
-            Reached::Nowhere { missed, refused } => {
+            Reached::Nowhere { missed, searched } => {
                 self.missed = missed;
-                self.refused = refused;
+                self.searched = searched;
                 Ok(None)
             }
         }
     }
 
-    /// When the last look found every port refusing, as on mobile data
-    /// without Wi-Fi: the failure that says so.
-    pub fn refused_everywhere(&self) -> Option<Fail> {
-        if self.at.is_some() || !self.refused {
+    /// An unrelated listener can remain open on cellular. Only a pairing
+    /// handshake proves the service is available after a complete search.
+    pub fn missing_service(&self) -> Option<Fail> {
+        if self.at.is_some() || !self.searched {
             return None;
         }
-        Some(Fail {
-            refused: true,
-            ..Fail::new(
-                format!(
-                    "The iPhone refused the connection at {}, and no other port on it answers \
-                     as its pairing service. On mobile data without Wi-Fi, iOS refuses every \
-                     port: `siboot` then offers Mobile Data Mode (beta). Otherwise turn on \
-                     Developer Mode (Settings › Privacy & Security › Developer Mode), and if \
-                     it's on, restart the iPhone, connect LocalDevVPN again and run siboot again.",
-                    self.asked
-                ),
-                self.missed.clone(),
-            )
+        Some(Fail::new(
+            format!(
+                "No port at {} answers as this iPhone's pairing service. If this iPhone is \
+                 using only mobile data, try Mobile Data Mode (beta). Otherwise check \
+                 Developer Mode and LocalDevVPN, then run siboot again.",
+                self.asked.ip()
+            ),
+            self.missed.clone(),
+        ))
+    }
+
+    /// Used before re-pairing and after a new pairing, while the saved file
+    /// is still available for verification once the listener comes back.
+    pub async fn recover_mobile_data(&mut self, internet_checked: bool) -> Result<Option<SocketAddr>> {
+        let Some(failure) = self.missing_service() else { return Ok(self.at) };
+        if mobile::is_on() {
+            return Err(Fail::new(MOBILE_UNAVAILABLE, failure.raw));
+        }
+        if !ui::interactive() || !(internet_checked || mobile::online().await) {
+            return Err(failure);
+        }
+        let addr = self.asked;
+        self.recover_mobile_with(async move {
+            if !mobile::offer(addr) {
+                return Err(mobile::declined(failure));
+            }
+            mobile::airplane_on(addr, mobile::On::First).await?;
+            Ok(())
         })
+        .await
+    }
+
+    async fn recover_mobile_with(
+        &mut self,
+        enable: impl Future<Output = Result<()>>,
+    ) -> Result<Option<SocketAddr>> {
+        if self.missing_service().is_none() {
+            return Ok(self.at);
+        }
+        enable.await?;
+        // A first pairing can be needed before this service exists. The caller
+        // performs that pairing, then tries once more using the same mode.
+        self.look(true).await.map_err(mobile::not_mobile_data)
     }
 }
 
@@ -361,9 +385,8 @@ enum Reached {
     /// Where it answered, and what it said.
     At(SocketAddr, Found),
     /// LocalDevVPN carried the connections, but nothing answered as the
-    /// service: what did instead, for the log, and whether every port
-    /// refused.
-    Nowhere { missed: String, refused: bool },
+    /// service: what did instead, and whether all other ports were searched.
+    Nowhere { missed: String, searched: bool },
 }
 
 /// Dial the pairing service at `addr`. When nothing there answers as the
@@ -409,7 +432,7 @@ async fn reach_from(
     if !further && !refused && silent.is_none() {
         return Ok(Reached::Nowhere {
             missed: format!("{addr}: {missed}"),
-            refused: false,
+            searched: false,
         });
     }
     ui::status("looking for this iPhone's pairing service on its other ports");
@@ -436,7 +459,7 @@ async fn reach_from(
             ui::detail(&others);
             Ok(Reached::Nowhere {
                 missed: format!("{addr}: {missed}; {others}"),
-                refused: refused && open.is_empty(),
+                searched: true,
             })
         }
         // Nothing got through anywhere. When the port asked for dropped the
@@ -623,7 +646,7 @@ async fn probe(addr: SocketAddr) -> std::result::Result<Found, Miss> {
 }
 
 /// The handshake the pairing service answers first.
-async fn handshake(stream: TcpStream) -> std::result::Result<Found, IdeviceError> {
+pub(crate) async fn handshake(stream: TcpStream) -> std::result::Result<Found, IdeviceError> {
     let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), "siboot");
     let reply = client.attempt_pair_verify().await?;
     Ok(Found::from_handshake(&reply))
@@ -807,7 +830,7 @@ fn unreachable(addr: SocketAddr, e: &std::io::Error) -> Fail {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::fake_iphone;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -851,7 +874,7 @@ mod tests {
         port
     }
 
-    fn serve_pairing(listener: TcpListener) {
+    pub(crate) fn serve_pairing(listener: TcpListener) {
         tokio::spawn(async move {
             while let Ok((mut s, _)) = listener.accept().await {
                 tokio::spawn(async move {
@@ -1088,15 +1111,15 @@ mod tests {
         let (at, _) = found_at(reach(local(service), [], &QUICK, false, Some(&bridge)).await);
         assert_eq!(at, local(service));
         let failed = reach(local(closed_port().await), [], &QUICK, true, Some(&bridge)).await;
-        assert!(matches!(failed, Ok(Reached::Nowhere { refused: true, .. })));
+        assert!(matches!(failed, Ok(Reached::Nowhere { searched: true, .. })));
         assert!(!home.join("minis-calls.log").exists());
     }
 
     #[tokio::test]
-    async fn only_refused_ports_allow_the_optional_mobile_data_flow() {
+    async fn a_complete_search_can_offer_the_optional_mobile_data_flow() {
         let first = local(closed_port().await);
         let result = reach(first, [closed_port().await], &QUICK, true, None).await;
-        assert!(matches!(result, Ok(Reached::Nowhere { refused: true, .. })));
+        assert!(matches!(result, Ok(Reached::Nowhere { searched: true, .. })));
     }
 
     fn found_at(reached: Result<Reached>) -> (SocketAddr, Found) {
@@ -1155,27 +1178,99 @@ mod tests {
     }
 
     /// A refusal is looked past even unasked, since mobile data shows only as
-    /// every port refusing.
+    /// a complete search finding no pairing service.
     #[tokio::test]
-    async fn a_refusal_everywhere_is_told_from_one_port_refusing() {
+    async fn unrelated_listeners_do_not_hide_the_missing_pairing_service() {
         let (first, closed) = (closed_port().await, closed_port().await);
         let mut device = Device::with(local(first), vec![closed, closed], &QUICK);
         assert_eq!(device.look(false).await.unwrap(), None);
-        let f = device.refused_everywhere().expect("refused everywhere");
-        assert!(f.refused && f.advice.contains("Mobile Data Mode"), "{}", f.advice);
+        let f = device.missing_service().expect("no pairing service");
+        assert!(f.advice.contains("Mobile Data Mode"), "{}", f.advice);
         assert!(f.raw.contains("2 knocked on"), "{}", f.raw);
 
-        // Something else on the iPhone took a connection: not mobile data.
+        // The user's cellular log had an unrelated listener on 55154.
         let other = other_service().await;
         let mut device = Device::with(local(first), vec![closed, other], &QUICK);
         assert_eq!(device.look(false).await.unwrap(), None);
-        assert!(device.refused_everywhere().is_none());
+        assert!(device.missing_service().is_some());
 
         // Found after a refusal at the port asked for, unasked too.
         let service = pairing_service().await;
         let mut device = Device::with(local(first), vec![closed, service], &QUICK);
         assert_eq!(device.look(false).await.unwrap(), Some(local(service)));
-        assert!(device.refused_everywhere().is_none());
+        assert!(device.missing_service().is_none());
+    }
+
+    #[tokio::test]
+    async fn missing_service_can_recover_after_the_network_changes() {
+        let addr = local(closed_port().await);
+        let other = other_service().await;
+        let mut device = Device::with(addr, vec![other], &QUICK);
+        let timed_out = Err(Miss::Silent(Fail::new("default port timed out", "8 s timeout")));
+        assert_eq!(device.look_after(timed_out, true).await.unwrap(), None);
+        assert!(device.missing_service().is_some());
+        // The log then refused the default port after pairing, with the same
+        // unrelated listener still accepting TCP connections.
+        assert_eq!(device.look(true).await.unwrap(), None);
+        let answered = device
+            .recover_mobile_with(async {
+                serve_pairing(TcpListener::bind(addr).await.unwrap());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(answered, Some(addr));
+        assert!(device.missing_service().is_none());
+    }
+
+    #[tokio::test]
+    async fn recovery_keeps_pairing_available_when_no_service_has_started() {
+        let addr = local(closed_port().await);
+        let other = other_service().await;
+        let mut device = Device::with(addr, vec![other], &QUICK);
+        assert_eq!(device.look(true).await.unwrap(), None);
+        assert_eq!(device.recover_mobile_with(async { Ok(()) }).await.unwrap(), None);
+        assert!(device.missing_service().unwrap().raw.contains(&other.to_string()));
+        assert!(device.answered().is_none());
+    }
+
+    #[tokio::test]
+    async fn declining_mobile_recovery_keeps_the_original_failure() {
+        let addr = local(closed_port().await);
+        let mut device = Device::with(addr, vec![other_service().await], &QUICK);
+        assert_eq!(device.look(true).await.unwrap(), None);
+        let failure = device.missing_service().unwrap();
+        let error = device
+            .recover_mobile_with(async { Err(mobile::declined(failure)) })
+            .await
+            .unwrap_err();
+        assert!(error.by_user);
+        assert_eq!(error.raw, device.missed());
+    }
+
+    #[tokio::test]
+    async fn a_working_pairing_service_skips_mobile_recovery() {
+        let addr = local(pairing_service().await);
+        let mut device = Device::with(addr, vec![], &QUICK);
+        assert_eq!(device.look(false).await.unwrap(), Some(addr));
+        let answered = device
+            .recover_mobile_with(async { panic!("Wi-Fi must stay on its working path") })
+            .await
+            .unwrap();
+        assert_eq!(answered, Some(addr));
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_search_does_not_offer_mobile_recovery() {
+        let addr = local(resetting_service().await);
+        let mut device = Device::with(addr, vec![other_service().await], &QUICK);
+        assert_eq!(device.look(false).await.unwrap(), None);
+        assert!(device.missing_service().is_none());
+        let answered = device
+            .recover_mobile_with(async { panic!("Pair first when the search was deferred") })
+            .await
+            .unwrap();
+        assert_eq!(answered, None);
     }
 
     #[tokio::test]
