@@ -10,18 +10,18 @@
       "iconURL": "https://raw.githubusercontent.com/FrizzleM/SideInstaller/main/ios-app/Assets.xcassets/AppIcon.appiconset/AppIcon~ios-marketing.png",
       "subtitle": "An an app that installs Sidestore on iOS 27, fully on-device",
       "localizedDescription": "Install SideStore and LiveContainer directly on your iPhone. No PC required.",
-      "version": "2.1.1",
-      "versionDate": "2026-11-21T12:07:42Z",
-      "versionDescription": "### Changed\n- **lillq is the first anisette server.** anisette.lillq.me, a pool of anisette servers that checks every hour which clients Apple lets through, is now on the list in Settings › Anisette Server, and a first sign-in starts there. With Auto on, it comes right after the server that signed in last and the others that share its anisette identity, which keep the saved sign-in.\n\n### Fixed\n- **Signing in to Apple works again.** Since 20 November Apple has answered sign-ins through every Mac anisette server with HTTP 503 (#146–#161), turning away any client that calls its system “macOS”. SideInstaller now signs in as a Mac on macOS 10.15.7, the newest that still calls itself “Mac OS X”, which Apple lets through and which is new enough for the accounts that need macOS 10.13 or later.\n- **The device link finds the pairing port when it isn't 49152.** When 49152 refuses and the port the iPhone advertises doesn't answer either, SideInstaller knocks on the iPhone's other ports, 32 at a time, and opens the link on the one that answers as its pairing listener, as siboot 0.19.1 does.\n- **The device link no longer waits for ever on a port something else holds.** Each port is asked for the pairing handshake first (8 s to connect, 10 s to answer), and one that doesn't answer as the pairing listener is passed over.",
-      "downloadURL": "https://github.com/FrizzleM/SideInstaller/releases/download/v2.1.1/SideInstaller.ipa",
-      "size": 10958767,
+      "version": "2.4.0",
+      "versionDate": "2026-11-30T22:11:26Z",
+      "versionDescription": "## Brand new siboot\r\n\r\nSiboot now has a SideInstaller-like UI and has almost any feature sideinstaller has. This includes being able to install any app (Sidestore, Livecontainer, Altstore, Madeira or custom .ipas) and use any tool (JIT, Pairing, Certificates, etc.)\r\n\r\n## v2.4.0 changes\r\n\r\n- New “My Apps” tab, where users can view the apps they have side loaded with their account’s free dev cert and refresh them at any time (as long as they were installed by Sideinstaller). This was already available in the tools but adding a tab for it makes it easier for users to be aware of.",
+      "downloadURL": "https://github.com/FrizzleM/SideInstaller/releases/download/v2.4.0/SideInstaller.ipa",
+      "size": 11989802,
       "versions": [
         {
-          "version": "2.1.1",
-          "date": "2026-11-21T12:07:42Z",
-          "downloadURL": "https://github.com/FrizzleM/SideInstaller/releases/download/v2.1.1/SideInstaller.ipa",
-          "localizedDescription": "### Changed\n- **lillq is the first anisette server.** anisette.lillq.me, a pool of anisette servers that checks every hour which clients Apple lets through, is now on the list in Settings › Anisette Server, and a first sign-in starts there. With Auto on, it comes right after the server that signed in last and the others that share its anisette identity, which keep the saved sign-in.\n\n### Fixed\n- **Signing in to Apple works again.** Since 20 November Apple has answered sign-ins through every Mac anisette server with HTTP 503 (#146–#161), turning away any client that calls its system “macOS”. SideInstaller now signs in as a Mac on macOS 10.15.7, the newest that still calls itself “Mac OS X”, which Apple lets through and which is new enough for the accounts that need macOS 10.13 or later.\n- **The device link finds the pairing port when it isn't 49152.** When 49152 refuses and the port the iPhone advertises doesn't answer either, SideInstaller knocks on the iPhone's other ports, 32 at a time, and opens the link on the one that answers as its pairing listener, as siboot 0.19.1 does.\n- **The device link no longer waits for ever on a port something else holds.** Each port is asked for the pairing handshake first (8 s to connect, 10 s to answer), and one that doesn't answer as the pairing listener is passed over.",
-          "size": 10958767
+          "version": "2.4.0",
+          "date": "2026-11-30T22:11:26Z",
+          "downloadURL": "https://github.com/FrizzleM/SideInstaller/releases/download/v2.4.0/SideInstaller.ipa",
+          "localizedDescription": "## Brand new siboot\r\n\r\nSiboot now has a SideInstaller-like UI and has almost any feature sideinstaller has. This includes being able to install any app (Sidestore, Livecontainer, Altstore, Madeira or custom .ipas) and use any tool (JIT, Pairing, Certificates, etc.)\r\n\r\n## v2.4.0 changes\r\n\r\n- New “My Apps” tab, where users can view the apps they have side loaded with their account’s free dev cert and refresh them at any time (as long as they were installed by Sideinstaller). This was already available in the tools but adding a tab for it makes it easier for users to be aware of.",
+          "size": 11989802
         }
       ]
     },
@@ -32,18 +32,18 @@
       "iconURL": "https://raw.githubusercontent.com/FrizzleM/Nightflix/main/NightFlix/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png",
       "subtitle": "An iOS movie and series streaming app",
       "localizedDescription": "New here? Read the wiki",
-      "version": "3.0.0",
-      "versionDate": "2026-11-19T12:39:30Z",
-      "versionDescription": "Nightflix 3.0 is a complete redesign.\n\n- New Netflix-style interface: Home with Series / Films / Categories filters, a featured title, Top 10 rows, Continue Watching and \"Because You Watched\" rows\n- New & Hot tab: Coming Soon with release reminders, Everyone's Watching, and today's Top 10 series and films\n- My Nightflix tab: Continue Watching, My List, titles you've rated, reminders and recently watched\n- Tap a title for a quick preview, or open its full page with episodes, More Like This and trailers\n- Search also finds titles by actor\n- New built-in player (VidFast) with resume and episode autoplay\n- The player opens in landscape and plays sound even with the silent switch on",
-      "downloadURL": "https://github.com/FrizzleM/Nightflix/releases/download/v3.0.0/Nightflix.ipa",
-      "size": 6293121,
+      "version": "3.0.1",
+      "versionDate": "2026-11-27T10:15:25Z",
+      "versionDescription": "- Fixes player buttons (fullscreen, settings, skip) that often did not respond to taps. Ad scripts on the player page were swallowing every tap; they can no longer block the player's controls.\n- Note: when the player's controls have hidden themselves, the first tap only brings them back, as in Safari.",
+      "downloadURL": "https://github.com/FrizzleM/Nightflix/releases/download/v3.0.1/Nightflix.ipa",
+      "size": 6318722,
       "versions": [
         {
-          "version": "3.0.0",
-          "date": "2026-11-19T12:39:30Z",
-          "downloadURL": "https://github.com/FrizzleM/Nightflix/releases/download/v3.0.0/Nightflix.ipa",
-          "localizedDescription": "Nightflix 3.0 is a complete redesign.\n\n- New Netflix-style interface: Home with Series / Films / Categories filters, a featured title, Top 10 rows, Continue Watching and \"Because You Watched\" rows\n- New & Hot tab: Coming Soon with release reminders, Everyone's Watching, and today's Top 10 series and films\n- My Nightflix tab: Continue Watching, My List, titles you've rated, reminders and recently watched\n- Tap a title for a quick preview, or open its full page with episodes, More Like This and trailers\n- Search also finds titles by actor\n- New built-in player (VidFast) with resume and episode autoplay\n- The player opens in landscape and plays sound even with the silent switch on",
-          "size": 6293121
+          "version": "3.0.1",
+          "date": "2026-11-27T10:15:25Z",
+          "downloadURL": "https://github.com/FrizzleM/Nightflix/releases/download/v3.0.1/Nightflix.ipa",
+          "localizedDescription": "- Fixes player buttons (fullscreen, settings, skip) that often did not respond to taps. Ad scripts on the player page were swallowing every tap; they can no longer block the player's controls.\n- Note: when the player's controls have hidden themselves, the first tap only brings them back, as in Safari.",
+          "size": 6318722
         }
       ],
       "screenshotURLs": [
