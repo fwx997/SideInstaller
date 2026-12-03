@@ -198,7 +198,7 @@ const EXACT: &[(&str, &str)] = &[
     ("Mobile Data Mode (beta) is on for this run.", "本次安装已启用蜂窝数据模式（测试版）。"),
     ("The pairing service is still unavailable after retrying. Check LocalDevVPN and Developer Mode. The pairing file is kept. If you changed Airplane Mode, restore your network settings before trying again.", "重试后仍未找到本机配对服务，请检查 LocalDevVPN 和开发者模式。配对文件已保留。如调整过飞行模式，再次尝试前请恢复原来的网络设置。"),
     ("Stopped, to use Wi-Fi instead: turn it on, then run siboot again. If this iPhone is on Wi-Fi already, turn on Developer Mode (Settings › Privacy & Security › Developer Mode), and if it's on, restart the iPhone, connect LocalDevVPN again and run siboot again.", "已停止，请连接 Wi-Fi 后重新运行。若已连接 Wi-Fi，请在“设置 › 隐私与安全性 › 开发者模式”中开启开发者模式；仍有问题时重启设备、重新连接 LocalDevVPN 后再试。"),
-    ("This iPhone refuses siboot in Airplane Mode too, so mobile data isn't what stops it. Turn on Developer Mode (Settings › Privacy & Security › Developer Mode), and if it's on, restart the iPhone, connect LocalDevVPN again and run siboot again.", "设备在飞行模式下仍拒绝连接。请在“设置 › 隐私与安全性 › 开发者模式”中开启开发者模式；若已开启，请重启设备并重新连接 LocalDevVPN 后再试。"),
+    ("This iPhone still refuses the local connection after retrying. Check LocalDevVPN and Developer Mode, then run siboot again. Restore any network settings you changed.", "重试后本机仍拒绝连接，请检查 LocalDevVPN 和开发者模式后再试。如调整过网络设置，请恢复原设置。"),
     ("Automatic retries have not restored the connection. siboot keeps checking while you follow these steps.", "自动重试后仍未连通，请按下面的步骤检查。程序会持续检测，连接恢复后自动继续。"),
     ("The previous connection closed. Automatic retries have not restored it, so check the connection before continuing.", "原来的连接已断开，自动重试后仍未恢复，请按下面的步骤检查。"),
     ("Check the local connection", "请检查本机连接"),

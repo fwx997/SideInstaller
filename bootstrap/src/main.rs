@@ -278,7 +278,7 @@ fn usage() {
   iOS 27 或更新版本、已开启开发者模式、已连接
   LocalDevVPN，以及 Open Minis 1.16 或更新版本。
   仅有蜂窝数据时可尝试蜂窝模式（测试版）：
-  连接本机时开启飞行模式，登录签名时恢复网络。",
+  先自动重连，持续失败时再按提示检查网络。",
         name = head("siboot"),
         usage = head("用法"),
         commands = head("命令"),

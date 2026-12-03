@@ -88,15 +88,15 @@ pub fn declined(refused: Fail) -> Fail {
     }
 }
 
-/// The iPhone refused in Airplane Mode too: mobile data isn't what stops it.
+/// A refused connection after recovery needs another local connection check.
 pub fn not_mobile_data(f: Fail) -> Fail {
     if !f.refused {
         return f;
     }
     Fail {
-        advice: "This iPhone refuses siboot in Airplane Mode too, so mobile data isn't what stops \
-                 it. Turn on Developer Mode (Settings › Privacy & Security › Developer Mode), and \
-                 if it's on, restart the iPhone, connect LocalDevVPN again and run siboot again."
+        advice: "This iPhone still refuses the local connection after retrying. Check \
+                 LocalDevVPN and Developer Mode, then run siboot again. Restore any network \
+                 settings you changed."
             .into(),
         ..f
     }
@@ -550,13 +550,13 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_in_airplane_mode_says_mobile_data_isnt_it() {
+    fn a_refusal_after_recovery_describes_the_actual_connection_failure() {
         let refused = Fail {
             refused: true,
             ..Fail::new("The iPhone refused the connection.", "Connection refused")
         };
         let f = not_mobile_data(refused);
-        assert!(f.advice.starts_with("This iPhone refuses siboot in Airplane Mode too"));
+        assert!(f.advice.starts_with("This iPhone still refuses the local connection after retrying"));
         assert!(f.refused);
         let other = not_mobile_data(Fail::new("Nothing answered.", "timed out"));
         assert_eq!(other.advice, "Nothing answered.");
