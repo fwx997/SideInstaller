@@ -367,6 +367,7 @@ const EXACT: &[(&str, &str)] = &[
 ];
 
 const TEMPLATES: &[(&str, &str)] = &[
+    ("brief pairing discovery at {} reached its {} s limit", "已快速检查 {} 的配对服务（最多 {} 秒），现在准备网络恢复"),
     ("service search reached its {} s limit; pending connections cancelled; continuing to network recovery", "扫描已达到 {} 秒时限，已关闭待处理连接，将继续执行网络恢复"),
     ("{} is not ready; rediscovering without waiting for internet loss", "{} 尚未就绪，将重新查找服务，无需等待互联网断开"),
     ("no pairing service at {}: {}", "未在 {} 找到配对服务：{}"),

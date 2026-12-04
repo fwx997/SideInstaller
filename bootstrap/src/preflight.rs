@@ -114,7 +114,11 @@ pub async fn run(args: &Args) -> Result<Checked> {
         installs && ui::interactive(),
     )
     .await;
-    device.look_after(first, further).await.map_err(kept)?;
+    if args.pairing_path().exists() && installs && ui::interactive() {
+        device.look_before_recovery(first, further).await.map_err(kept)?;
+    } else {
+        device.look_after(first, further).await.map_err(kept)?;
+    }
     if let Some(f) = device.missing_service() {
         if args.command == Command::Check {
             return Err(kept(f));
@@ -184,6 +188,8 @@ pub struct Device {
     searched: bool,
     /// A bounded search ended before completing; recovery is still available.
     search_incomplete: bool,
+    /// The interactive path already made its short check before calling the helper.
+    briefly_checked: bool,
     /// A successful port is a hint for the next run, never proof of readiness.
     cache: Option<PathBuf>,
     hinted: Vec<u16>,
@@ -218,6 +224,7 @@ impl Device {
             missed: String::new(),
             searched: false,
             search_incomplete: false,
+            briefly_checked: false,
             cache: None,
             hinted: Vec::new(),
             native_discovery: false,
@@ -247,6 +254,37 @@ impl Device {
         self.look_after(first, further).await
     }
 
+    /// Existing or newly created pairings can use the helper before a full
+    /// sweep. Diagnostic and non-interactive callers retain complete discovery.
+    pub async fn look_for_recovery(&mut self, further: bool) -> Result<Option<SocketAddr>> {
+        if !ui::interactive() { return self.look(further).await; }
+        if self.at.is_some() { return Ok(self.at); }
+        ui::activity(&format!("reaching this iPhone at {}", self.asked));
+        let first = probe(self.asked).await;
+        self.look_before_recovery(first, further).await
+    }
+
+    async fn look_before_recovery(
+        &mut self,
+        first: std::result::Result<Found, Miss>,
+        further: bool,
+    ) -> Result<Option<SocketAddr>> {
+        let limit = self.knocks.longest.min(Duration::from_secs(3));
+        let result = timeout(limit, self.look_after(first, further)).await;
+        self.briefly_checked = true;
+        match result {
+            Ok(result) => result,
+            Err(_) => {
+                ui::progress_end();
+                self.missed = format!("brief pairing discovery at {} reached its {} s limit", self.asked, limit.as_secs_f32());
+                ui::detail(&self.missed);
+                self.search_incomplete = true;
+                self.searched = false;
+                Ok(None)
+            }
+        }
+    }
+
     /// `look`, with the address siboot was given dialed already: step 1 may
     /// have asked for LocalDevVPN and dialed again in between.
     async fn look_after(
@@ -257,6 +295,7 @@ impl Device {
         if let Some(at) = self.at {
             return Ok(Some(at));
         }
+        self.briefly_checked = false;
         let result = self.reach_with_hints(first, further).await?;
         match result {
             Reached::At(at, found) => {
@@ -346,9 +385,10 @@ impl Device {
     /// Used before re-pairing and after a new pairing, while the saved file
     /// is still available for verification once the listener comes back.
     pub async fn recover_mobile_data(&mut self, paired: bool) -> Result<Option<SocketAddr>> {
+        if self.missing_service().is_none() { return Ok(self.at); }
+        mobile::enable();
         let addr = self.asked;
         self.recover_mobile_data_with(paired, ui::interactive(), async move {
-            mobile::enable();
             mobile::retry_connection(addr).await;
             Ok(())
         }, crate::shortcuts::prepare()).await
@@ -361,7 +401,7 @@ impl Device {
         retry: impl Future<Output = Result<()>>,
         prepare: impl Future<Output = Result<bool>>,
     ) -> Result<Option<SocketAddr>> {
-        let at = self.recover_mobile_with(retry).await?;
+        let at = if self.briefly_checked { self.at } else { self.recover_mobile_with(retry).await? };
         if at.is_some() || !paired || !interactive {
             return Ok(at);
         }
@@ -1482,6 +1522,41 @@ pub(super) mod tests {
     const DEADLINE: Knocks = Knocks {
         width: 4, answer: Duration::from_secs(2), longest: Duration::from_millis(150), ..QUICK
     };
+
+    #[tokio::test]
+    async fn brief_initial_check_calls_the_helper_without_another_retry() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(local(0)).unwrap();
+        let addr = socket.local_addr().unwrap();
+        let mut device = Device::with(addr, vec![silent_service().await], &DEADLINE);
+        let started = Instant::now();
+        assert_eq!(device.look_before_recovery(probe(addr).await, true).await.unwrap(), None);
+        assert!(device.briefly_checked && device.missing_service().is_some());
+        let called = std::cell::Cell::new(0);
+        let result = device.recover_mobile_data_with(true, true,
+            async { panic!("the initial check must not be followed by another retry or sweep") },
+            async {
+                called.set(called.get() + 1);
+                serve_pairing(socket.listen(128).unwrap());
+                Ok(true)
+            }).await.unwrap();
+        assert_eq!(called.get(), 1);
+        assert_eq!(result, Some(addr));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn brief_initial_check_accepts_a_verified_hint_without_changing_networks() {
+        let addr = local(closed_port().await);
+        let service = pairing_service().await;
+        let mut device = Device::with(addr, vec![silent_service().await], &DEADLINE);
+        device.hinted = vec![service];
+        assert_eq!(device.look_before_recovery(probe(addr).await, true).await.unwrap(), Some(local(service)));
+        let result = device.recover_mobile_data_with(true, true,
+            async { panic!("a verified hint needs no retry") },
+            async { panic!("a verified hint must not change network settings") }).await.unwrap();
+        assert_eq!(result, Some(local(service)));
+    }
 
     #[tokio::test]
     async fn first_search_deadline_still_calls_the_helper_and_verifies_pairing() {

@@ -255,7 +255,7 @@ async fn connect_pairing(addr: SocketAddr) -> Result<TcpStream> {
             ui::detail(&format!("{addr} stopped answering: {e}"));
             mobile::enable();
             let mut device = crate::preflight::Device::new(addr);
-            let at = match device.look(true).await? {
+            let at = match device.look_for_recovery(true).await? {
                 Some(at) => Some(at),
                 None => device.recover_mobile_data(true).await?,
             };

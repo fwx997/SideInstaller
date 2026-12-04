@@ -166,7 +166,7 @@ async fn verify_saved(verify: impl Future<Output = Result<()>>) -> Result<Option
 /// may have only started it now, on whichever port it was handed. `paired`
 /// opens the advice when it isn't anywhere.
 async fn find_once_paired(device: &mut Device, paired: &str) -> Result<SocketAddr> {
-    if let Some(at) = device.look(true).await? {
+    if let Some(at) = device.look_for_recovery(true).await? {
         return Ok(at);
     }
     if let Some(at) = device.recover_mobile_data(true).await? {
