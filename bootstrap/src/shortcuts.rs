@@ -13,7 +13,7 @@ use crate::{bridge::Bridge, fail::{Fail, Result}, ui, web};
 
 const NAME: &str = "三合一网络助手";
 const PROTOCOL: &str = "lc-network-v1";
-const INSTALL_URL: &str = "https://fwxx.fun/siboot/b328eb446a58557159258d00/NetworkAssistant.shortcut";
+const INSTALL_URL: &str = "https://fwxx.fun/siboot/b328eb446a58557159258d00/%E4%B8%89%E5%90%88%E4%B8%80%E7%BD%91%E7%BB%9C%E5%8A%A9%E6%89%8B.shortcut";
 const WAIT: Duration = Duration::from_secs(60);
 static VERIFIED: AtomicBool = AtomicBool::new(false);
 static PENDING_FILE: OnceLock<PathBuf> = OnceLock::new();
