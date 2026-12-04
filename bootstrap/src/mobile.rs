@@ -9,8 +9,10 @@
 //! answers an empty dump, so there's no list of interfaces to read. siboot
 //! goes by what it can see instead. A complete search finding no pairing
 //! service enables connection preservation automatically, without a mode prompt.
-//! A pairing handshake or working internet confirms readiness, without
-//! claiming to know or change the phone's Airplane Mode setting.
+//! If automatic discovery still fails, show the cellular workaround before
+//! retrying: the user changes the radios, then we keep the resulting tunnel.
+//! Internet loss only triggers another search; it never proves a local
+//! connection or tells us which setting the user changed.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -27,6 +29,7 @@ use crate::{preflight, tunnel, ui};
 static ON: AtomicBool = AtomicBool::new(false);
 /// How often internet recovery needed guidance.
 static ASKED_OFF: AtomicUsize = AtomicUsize::new(0);
+static ASKED_ON: AtomicUsize = AtomicUsize::new(0);
 /// What became of the tunnel kept through sign-in and signing: 0 not tried,
 /// 1 it still answered, 2 it had closed.
 static KEPT: AtomicU8 = AtomicU8::new(0);
@@ -86,6 +89,8 @@ pub struct Waits {
     pub rediscover: Duration,
     /// Give transient network changes time to recover before asking the user.
     pub automatic: Duration,
+    /// Give the visible cellular instructions time before one final search.
+    pub guided: Duration,
     /// How long siboot waits for the user at most.
     pub longest: Duration,
 }
@@ -96,6 +101,7 @@ pub const WAITS: Waits = Waits {
     online_every: Duration::from_secs(5),
     rediscover: Duration::from_secs(8),
     automatic: Duration::from_secs(15),
+    guided: Duration::from_secs(30),
     longest: Duration::from_secs(60),
 };
 
@@ -126,6 +132,64 @@ async fn retry_connection_with(addr: SocketAddr, waits: &Waits) -> Seen {
     seen
 }
 
+/// Keep the instructions visible during both the wait and the final search.
+pub struct ConnectionGuide;
+
+impl Drop for ConnectionGuide {
+    fn drop(&mut self) {
+        ui::guide_gone();
+    }
+}
+
+pub fn connection_help() -> ConnectionGuide {
+    ASKED_ON.fetch_add(1, Ordering::Relaxed);
+    ui::show_guide(
+        "Restore the local pairing connection",
+        &[
+            "If you are using only mobile data, open Control Center and turn on Airplane Mode. Keep Wi-Fi off and LocalDevVPN connected.",
+            "Return to Open Minis. Keep Airplane Mode on until siboot asks you to restore internet access after opening the local tunnel.",
+        ],
+        &[
+            "Automatic retries did not find the pairing service. A connected VPN alone does not open that service, and siboot cannot switch Airplane Mode for you.",
+            "You can also connect to Wi-Fi or another phone's hotspot. A verified local connection continues automatically.",
+        ],
+    );
+    ui::status("waiting for the local connection; follow the steps below");
+    ConnectionGuide
+}
+
+/// Low-rate checks while the instructions are visible. Even when internet
+/// access never disappears, hand back for a final search at a hard deadline.
+/// An offline result is only a reason to rediscover, never a successful probe.
+pub async fn wait_for_connection<T, P, PF, O, OF>(
+    waits: &Waits,
+    probe: P,
+    online: O,
+) -> Option<T>
+where
+    P: Fn() -> PF,
+    PF: Future<Output = Option<T>>,
+    O: Fn() -> OF,
+    OF: Future<Output = bool>,
+{
+    let wait = async {
+        let mut offline_since: Option<Instant> = None;
+        loop {
+            if let Some(found) = probe().await { return Some(found); }
+            if online().await {
+                offline_since = None;
+            } else {
+                offline_since.get_or_insert_with(Instant::now);
+            }
+            if offline_since.is_some_and(|since| since.elapsed() >= waits.rediscover) {
+                return None;
+            }
+            tokio::time::sleep(waits.online_every).await;
+        }
+    };
+    timeout(waits.guided, wait).await.unwrap_or(None)
+}
+
 /// What needs the internet next, said while asking for Airplane Mode off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Need {
@@ -147,7 +211,11 @@ impl Need {
 
 /// Wait for internet access, with manual guidance only after automatic retries.
 pub async fn require_internet(need: Need) -> Result<()> {
-    require_internet_with(need, is_on(), &WAITS, online, show_internet_help).await
+    let waits = Waits {
+        automatic: if ASKED_ON.load(Ordering::Relaxed) > 0 { Duration::ZERO } else { WAITS.automatic },
+        ..WAITS
+    };
+    require_internet_with(need, is_on(), &waits, online, show_internet_help).await
 }
 
 fn show_internet_help(need: Need) {
@@ -250,8 +318,9 @@ pub async fn wrap_up() {
         _ => "wasn't tried",
     };
     ui::record(&format!(
-        "      Automatic connection recovery: internet help shown {} time(s); the tunnel \
+        "      Automatic connection recovery: local connection help shown {} time(s), internet help shown {} time(s); the tunnel \
          kept through sign-in {kept}",
+        ASKED_ON.load(Ordering::Relaxed),
         ASKED_OFF.load(Ordering::Relaxed)
     ));
     if !online().await {
@@ -281,6 +350,7 @@ mod tests {
         online_every: Duration::from_millis(20),
         rediscover: Duration::from_millis(300),
         automatic: Duration::from_secs(1),
+        guided: Duration::from_millis(500),
         longest: Duration::from_secs(5),
     };
 
@@ -344,6 +414,52 @@ mod tests {
         assert_eq!(retry_connection_with(addr, &waits).await, Seen::Rediscover);
         assert!(started.elapsed() < Duration::from_secs(1));
         timeout(Duration::from_secs(1), server).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn guided_recovery_continues_on_a_verified_service_while_internet_works() {
+        let probes = AtomicUsize::new(0);
+        let found = wait_for_connection(&QUICK, || async {
+            (probes.fetch_add(1, Ordering::Relaxed) >= 2).then_some(53732)
+        }, || async { true }).await;
+        assert_eq!(found, Some(53732));
+        assert_eq!(probes.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn guided_offline_observation_requests_a_search_not_success() {
+        let waits = Waits { rediscover: Duration::from_millis(60), ..QUICK };
+        let started = Instant::now();
+        let found = wait_for_connection(&waits, || async { None::<u16> }, || async { false }).await;
+        assert_eq!(found, None);
+        assert!(started.elapsed() >= waits.rediscover);
+        assert!(started.elapsed() < waits.guided);
+    }
+
+    #[tokio::test]
+    async fn guided_final_search_does_not_require_internet_loss() {
+        let waits = Waits { guided: Duration::from_millis(80), ..QUICK };
+        let started = Instant::now();
+        let found = wait_for_connection(&waits, || async { None::<u16> }, || async { true }).await;
+        assert_eq!(found, None);
+        assert!(started.elapsed() >= waits.guided);
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn guided_deadline_drops_a_stuck_local_probe() {
+        struct Dropped<'a>(&'a AtomicBool);
+        impl Drop for Dropped<'_> {
+            fn drop(&mut self) { self.0.store(true, Ordering::Relaxed); }
+        }
+        let closed = AtomicBool::new(false);
+        let waits = Waits { guided: Duration::from_millis(60), ..QUICK };
+        let result = wait_for_connection(&waits, || async {
+            let _guard = Dropped(&closed);
+            std::future::pending::<Option<u16>>().await
+        }, || async { true }).await;
+        assert_eq!(result, None);
+        assert!(closed.load(Ordering::Relaxed));
     }
 
     #[tokio::test]

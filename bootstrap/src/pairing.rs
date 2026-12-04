@@ -169,7 +169,7 @@ async fn find_once_paired(device: &mut Device, paired: &str) -> Result<SocketAdd
     if let Some(at) = device.look(true).await? {
         return Ok(at);
     }
-    if let Some(at) = device.recover_mobile_data().await? {
+    if let Some(at) = device.recover_mobile_data(true).await? {
         return Ok(at);
     }
     if mobile::is_on() {

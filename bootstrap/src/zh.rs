@@ -42,6 +42,13 @@ fn render(value: &str, source: &str, translated: &str) -> Option<String> {
 }
 
 const EXACT: &[(&str, &str)] = &[
+    ("Restore the local pairing connection", "恢复本机配对连接"),
+    ("If you are using only mobile data, open Control Center and turn on Airplane Mode. Keep Wi-Fi off and LocalDevVPN connected.", "若当前仅使用蜂窝数据，请打开控制中心，开启飞行模式；保持 Wi-Fi 关闭、LocalDevVPN 连接。"),
+    ("Return to Open Minis. Keep Airplane Mode on until siboot asks you to restore internet access after opening the local tunnel.", "返回 Open Minis。先保持飞行模式开启，待 siboot 建立本机隧道后，再按提示恢复联网。"),
+    ("Automatic retries did not find the pairing service. A connected VPN alone does not open that service, and siboot cannot switch Airplane Mode for you.", "自动重试仍未找到配对服务。VPN 已连接不代表配对服务已开启；siboot 无法代你切换飞行模式。"),
+    ("You can also connect to Wi-Fi or another phone's hotspot. A verified local connection continues automatically.", "也可连接 Wi-Fi 或另一台手机的热点。本机连接验证通过后会自动继续。"),
+    ("automatic connection recovery enabled; the working tunnel will be kept", "已启用连接恢复，建立成功的本机隧道会继续保留"),
+
     ("siboot pairing code", "siboot 配对码"),
     ("siboot paired this iPhone", "siboot 配对成功"),
     ("Go back to Minis: siboot carries on there.", "请返回 Open Minis 继续。"),
@@ -358,6 +365,11 @@ const EXACT: &[(&str, &str)] = &[
 ];
 
 const TEMPLATES: &[(&str, &str)] = &[
+    ("{} is not ready; rediscovering without waiting for internet loss", "{} 尚未就绪，将重新查找服务，无需等待互联网断开"),
+    ("no pairing service at {}: {}", "未在 {} 找到配对服务：{}"),
+    ("no other port answered as it ({} knocked on in {} s; took the connection: {})", "其他端口也未返回配对服务协议（检查 {} 个端口，用时 {} 秒；接受 TCP 连接的端口：{}）"),
+    ("pairing service hint verified at {}; full sweep skipped", "已验证 {} 上的配对服务，跳过完整端口扫描"),
+
     ("{} is installed", "{} 已安装"),
     ("{} installed ({})", "{} 已安装（{}）"),
     ("signed in — free team {}", "登录成功 · 免费团队 {}"),

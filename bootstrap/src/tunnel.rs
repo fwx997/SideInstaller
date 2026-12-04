@@ -254,9 +254,12 @@ async fn connect_pairing(addr: SocketAddr) -> Result<TcpStream> {
         Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::TimedOut) => {
             ui::detail(&format!("{addr} stopped answering: {e}"));
             mobile::enable();
-            mobile::retry_connection(addr).await;
             let mut device = crate::preflight::Device::new(addr);
-            let recovered = device.look(true).await?.ok_or_else(|| {
+            let at = match device.look(true).await? {
+                Some(at) => Some(at),
+                None => device.recover_mobile_data(true).await?,
+            };
+            let recovered = at.ok_or_else(|| {
                 Fail::new(crate::preflight::MOBILE_UNAVAILABLE, device.missed())
             })?;
             ui::activity(&format!("reaching this iPhone at {recovered}"));

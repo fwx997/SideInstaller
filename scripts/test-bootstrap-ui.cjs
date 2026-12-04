@@ -49,7 +49,7 @@ async function checkPage(browser, name, viewport) {
     await page.goto('https://siboot.test/run/');
     assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
     await page.getByRole('heading', { name: '正在连接 siboot…' }).waitFor();
-    await emit(page, { t: 'header', version: '0.22.1-triple.4', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
+    await emit(page, { t: 'header', version: '0.22.1-triple.5', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
     await emit(page, { t: 'plan', steps: ['检查网络与安装包', '配对这台设备', '连接设备', '签名', '安装'] });
     await emit(page, { t: 'step', n: 1, title: '正在下载完整更新包' });
     await emit(page, { t: 'progress', label: '下载', bytes: true, done: 10 * 1048576, total: 20 * 1048576 });
@@ -116,6 +116,22 @@ async function checkPage(browser, name, viewport) {
     assert.equal(await page.locator('.guide').count(), 0);
     assert.equal(await page.getByRole('button', { name: '尝试蜂窝数据模式', exact: true }).count(), 0);
     assert(!/下面的步骤|下方提示/.test(await page.locator('body').textContent()));
+    await emit(page, {
+      t: 'guide', title: '恢复本机配对连接',
+      steps: ['若当前仅使用蜂窝数据，请打开控制中心，开启飞行模式；保持 Wi-Fi 关闭、LocalDevVPN 连接。',
+        '返回 Open Minis。先保持飞行模式开启，待 siboot 建立本机隧道后，再按提示恢复联网。'],
+      notes: ['自动重试仍未找到配对服务。VPN 已连接不代表配对服务已开启；siboot 无法代你切换飞行模式。',
+        '也可连接 Wi-Fi 或另一台手机的热点。本机连接验证通过后会自动继续。'],
+    });
+    await emit(page, { t: 'status', text: '连接尚未恢复，请按下方提示操作' });
+    assert.equal(await page.locator('.guide').count(), 1);
+    assert.equal(await page.getByRole('button', { name: '尝试蜂窝数据模式', exact: true }).count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: path.join(output, 'siboot-' + name + '-cellular-help.png'), fullPage: true });
+    await emit(page, { t: 'status', text: '正在其他端口查找本机配对服务' });
+    assert.equal(await page.locator('.guide').count(), 1, 'Keep the instructions during rediscovery');
+    await emit(page, { t: 'guide_end' });
+    assert.equal(await page.locator('.guide').count(), 0);
     await emit(page, { t: 'done', summary: '本机配对服务已可连接' });
     await emit(page, { t: 'step', n: 4, title: '登录 Apple 账户' });
     await page.screenshot({ path: path.join(output, 'siboot-' + name + '-recovered.png'), fullPage: true });

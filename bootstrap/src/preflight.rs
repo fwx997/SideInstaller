@@ -119,7 +119,7 @@ pub async fn run(args: &Args) -> Result<Checked> {
         if args.command == Command::Check {
             return Err(kept(f));
         }
-        device.recover_mobile_data().await.map_err(kept)?;
+        device.recover_mobile_data(args.pairing_path().exists()).await.map_err(kept)?;
         if args.pairing_path().exists() && device.answered().is_none() {
             return Err(kept(Fail::new(MOBILE_UNAVAILABLE, device.missed())));
         }
@@ -329,14 +329,57 @@ impl Device {
 
     /// Used before re-pairing and after a new pairing, while the saved file
     /// is still available for verification once the listener comes back.
-    pub async fn recover_mobile_data(&mut self) -> Result<Option<SocketAddr>> {
+    pub async fn recover_mobile_data(&mut self, paired: bool) -> Result<Option<SocketAddr>> {
         let addr = self.asked;
-        self.recover_mobile_with(async move {
+        let at = self.recover_mobile_with(async move {
             mobile::enable();
             mobile::retry_connection(addr).await;
             Ok(())
         })
-        .await
+        .await?;
+        if at.is_some() || !paired || !ui::interactive() {
+            return Ok(at);
+        }
+        let _guide = mobile::connection_help();
+        self.recover_guided_with(&mobile::WAITS, mobile::online).await
+    }
+
+    /// A small set of protocol-checked hints keeps the guided wait cool.
+    /// The full scan runs only once more, after this wait, if still needed.
+    async fn quick_probe(&self) -> Option<SocketAddr> {
+        let mut ports = vec![self.asked.port()];
+        ports.extend(self.hinted.iter().copied());
+        if let Some(at) = self.probe_ports(&ports).await { return Some(at); }
+        if self.native_discovery {
+            return self.probe_ports(&Bridge::from_env().pairing_ports().await).await;
+        }
+        None
+    }
+
+    async fn probe_ports(&self, ports: &[u16]) -> Option<SocketAddr> {
+        for port in ports.iter().copied().filter(|port| *port != LOCKDOWN_PORT) {
+            let at = SocketAddr::new(self.asked.ip(), port);
+            let (_, result) = knock(at, self.knocks.connect, self.knocks.answer).await;
+            if matches!(result, Knock::Answered(_)) { return Some(at); }
+        }
+        None
+    }
+
+    async fn recover_guided_with<O, OF>(
+        &mut self,
+        waits: &mobile::Waits,
+        online: O,
+    ) -> Result<Option<SocketAddr>>
+    where
+        O: Fn() -> OF,
+        OF: Future<Output = bool>,
+    {
+        if let Some(at) = mobile::wait_for_connection(waits, || self.quick_probe(), online).await {
+            self.hinted.insert(0, at.port());
+        }
+        // Recheck even a verified hint: a transient network transition may
+        // have closed it again. Never discard the saved pairing on a miss.
+        self.look(true).await.map_err(mobile::not_mobile_data)
     }
 
     async fn recover_mobile_with(
@@ -1400,6 +1443,52 @@ pub(super) mod tests {
         assert_eq!(device.recover_mobile_with(async { Ok(()) }).await.unwrap(), None);
         assert!(device.missing_service().unwrap().raw.contains(&other.to_string()));
         assert!(device.answered().is_none());
+    }
+
+    #[tokio::test]
+    async fn guided_recovery_finds_a_new_port_after_automatic_retries_failed() {
+        let old = tokio::net::TcpSocket::new_v4().unwrap();
+        old.bind(local(0)).unwrap();
+        let asked = old.local_addr().unwrap();
+        let moved = tokio::net::TcpSocket::new_v4().unwrap();
+        moved.bind(local(0)).unwrap();
+        let at = moved.local_addr().unwrap();
+        let unrelated = other_service().await;
+        let mut device = Device::with(asked, vec![at.port(), unrelated], &QUICK);
+        device.hinted = vec![unrelated];
+        assert_eq!(device.look(true).await.unwrap(), None);
+        assert_eq!(device.recover_mobile_with(async { Ok(()) }).await.unwrap(), None);
+        let opens = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            serve_pairing(moved.listen(128).unwrap());
+        });
+        let waits = mobile::Waits {
+            guided: Duration::from_millis(120), online_every: Duration::from_millis(20),
+            ..mobile::WAITS
+        };
+        // Internet stays online, as when switching to Wi-Fi. No internet-loss
+        // gate may prevent the final scan from finding the moved service.
+        let result = device.recover_guided_with(&waits, || async { true }).await.unwrap();
+        assert_eq!(result, Some(at));
+        opens.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn guided_offline_with_only_an_unrelated_listener_is_not_a_pairing() {
+        let old = tokio::net::TcpSocket::new_v4().unwrap();
+        old.bind(local(0)).unwrap();
+        let asked = old.local_addr().unwrap();
+        let unrelated = other_service().await;
+        let mut device = Device::with(asked, vec![unrelated], &QUICK);
+        device.hinted = vec![unrelated];
+        assert_eq!(device.look(true).await.unwrap(), None);
+        let waits = mobile::Waits {
+            guided: Duration::from_millis(150), rediscover: Duration::from_millis(40),
+            online_every: Duration::from_millis(20), ..mobile::WAITS
+        };
+        assert_eq!(device.recover_guided_with(&waits, || async { false }).await.unwrap(), None);
+        assert!(device.missing_service().is_some());
+        assert!(device.missed().contains(&unrelated.to_string()));
     }
 
     #[tokio::test]
