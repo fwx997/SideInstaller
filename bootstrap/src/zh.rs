@@ -362,9 +362,12 @@ const EXACT: &[(&str, &str)] = &[
     ("Pairing code", "配对码"),
     ("Stopped with Ctrl-C.", "已按 Ctrl-C 停止。"),
     ("Stopped from the page.", "已从网页停止。"),
+    ("The pairing service has not answered yet. The search reached its time limit; connection recovery can continue. The pairing file is kept.", "尚未找到配对服务，扫描已到时限，将继续恢复连接。配对文件已保留。"),
+    ("the brief service retry reached its limit; continuing to network recovery", "短暂重试已到时限，将继续执行网络恢复"),
 ];
 
 const TEMPLATES: &[(&str, &str)] = &[
+    ("service search reached its {} s limit; pending connections cancelled; continuing to network recovery", "扫描已达到 {} 秒时限，已关闭待处理连接，将继续执行网络恢复"),
     ("{} is not ready; rediscovering without waiting for internet loss", "{} 尚未就绪，将重新查找服务，无需等待互联网断开"),
     ("no pairing service at {}: {}", "未在 {} 找到配对服务：{}"),
     ("no other port answered as it ({} knocked on in {} s; took the connection: {})", "其他端口也未返回配对服务协议（检查 {} 个端口，用时 {} 秒；接受 TCP 连接的端口：{}）"),

@@ -182,6 +182,8 @@ pub struct Device {
     missed: String,
     /// The reachable port range was searched without a pairing handshake.
     searched: bool,
+    /// A bounded search ended before completing; recovery is still available.
+    search_incomplete: bool,
     /// A successful port is a hint for the next run, never proof of readiness.
     cache: Option<PathBuf>,
     hinted: Vec<u16>,
@@ -215,6 +217,7 @@ impl Device {
             at: None,
             missed: String::new(),
             searched: false,
+            search_incomplete: false,
             cache: None,
             hinted: Vec::new(),
             native_discovery: false,
@@ -274,6 +277,13 @@ impl Device {
             Reached::Nowhere { missed, searched } => {
                 self.missed = missed;
                 self.searched = searched;
+                self.search_incomplete = false;
+                Ok(None)
+            }
+            Reached::Incomplete(missed) => {
+                self.missed = missed;
+                self.searched = false;
+                self.search_incomplete = true;
                 Ok(None)
             }
         }
@@ -311,11 +321,17 @@ impl Device {
         None
     }
 
-    /// An unrelated listener can remain open on cellular. Only a pairing
-    /// handshake proves the service is available after a complete search.
+    /// An unrelated listener can remain open on cellular. A search deadline
+    /// leaves readiness unknown, but must not prevent connection recovery.
     pub fn missing_service(&self) -> Option<Fail> {
-        if self.at.is_some() || !self.searched {
+        if self.at.is_some() || (!self.searched && !self.search_incomplete) {
             return None;
+        }
+        if self.search_incomplete {
+            return Some(Fail::new(
+                "The pairing service has not answered yet. The search reached its time limit; connection recovery can continue. The pairing file is kept.",
+                self.missed.clone(),
+            ));
         }
         Some(Fail::new(
             format!(
@@ -331,17 +347,28 @@ impl Device {
     /// is still available for verification once the listener comes back.
     pub async fn recover_mobile_data(&mut self, paired: bool) -> Result<Option<SocketAddr>> {
         let addr = self.asked;
-        let at = self.recover_mobile_with(async move {
+        self.recover_mobile_data_with(paired, ui::interactive(), async move {
             mobile::enable();
             mobile::retry_connection(addr).await;
             Ok(())
-        })
-        .await?;
-        if at.is_some() || !paired || !ui::interactive() {
+        }, crate::shortcuts::prepare()).await
+    }
+
+    async fn recover_mobile_data_with(
+        &mut self,
+        paired: bool,
+        interactive: bool,
+        retry: impl Future<Output = Result<()>>,
+        prepare: impl Future<Output = Result<bool>>,
+    ) -> Result<Option<SocketAddr>> {
+        let at = self.recover_mobile_with(retry).await?;
+        if at.is_some() || !paired || !interactive {
             return Ok(at);
         }
-        if crate::shortcuts::prepare().await? {
-            return self.look(true).await.map_err(mobile::not_mobile_data);
+        if prepare.await? {
+            // A successful shortcut confirms its radio changes, not that the
+            // pairing listener is ready. Give the actual protocol time to start.
+            return self.recover_guided_with(&mobile::WAITS, mobile::online).await;
         }
         let _guide = mobile::connection_help();
         self.recover_guided_with(&mobile::WAITS, mobile::online).await
@@ -393,9 +420,19 @@ impl Device {
             return Ok(self.at);
         }
         enable.await?;
-        // A first pairing can be needed before this service exists. The caller
-        // performs that pairing, then tries once more using the same mode.
-        self.look(true).await.map_err(mobile::not_mobile_data)
+        // A second full sweep used to abort on its deadline before the helper
+        // or manual guide ran. Keep this retry short and let recovery proceed.
+        let limit = self.knocks.longest.min(Duration::from_secs(3));
+        match timeout(limit, self.look(true)).await {
+            Ok(result) => result.map_err(mobile::not_mobile_data),
+            Err(_) => {
+                ui::progress_end();
+                ui::detail("the brief service retry reached its limit; continuing to network recovery");
+                self.search_incomplete = true;
+                self.searched = false;
+                Ok(None)
+            }
+        }
     }
 }
 
@@ -484,6 +521,8 @@ enum Reached {
     /// LocalDevVPN carried the connections, but nothing answered as the
     /// service: what did instead, and whether all other ports were searched.
     Nowhere { missed: String, searched: bool },
+    /// The deadline cancelled remaining probes; no readiness claim is made.
+    Incomplete(String),
 }
 
 /// Dial the pairing service at `addr`. When nothing there answers as the
@@ -558,6 +597,11 @@ async fn reach_from(
                 missed: format!("{addr}: {missed}; {others}"),
                 searched: true,
             })
+        }
+        Search::TimedOut => {
+            let detail = format!("service search reached its {} s limit; pending connections cancelled; continuing to network recovery", knocks.longest.as_secs_f32());
+            ui::detail(&detail);
+            Ok(Reached::Incomplete(format!("{addr}: {missed}; {detail}")))
         }
         // Nothing got through anywhere. When the port asked for dropped the
         // connection too, its own advice says so best.
@@ -791,6 +835,8 @@ enum Search {
     NotFound { open: Vec<u16> },
     /// The connections stopped getting through: what the last ones did.
     Silent(String),
+    /// The deadline cancels probes, but does not cancel connection recovery.
+    TimedOut,
     /// Knocking had to stop, for the reason the advice says.
     Stopped(Fail),
 }
@@ -800,10 +846,7 @@ enum Search {
 async fn search(ip: IpAddr, ports: Vec<u16>, knocks: &Knocks) -> Search {
     match timeout(knocks.longest, search_within(ip, ports, knocks)).await {
         Ok(result) => result,
-        Err(_) => Search::Stopped(Fail::new(
-            "The local service search timed out and has stopped. Check LocalDevVPN and Developer Mode, then try again. The pairing file is kept.",
-            format!("service search stopped after {} s; pending connections cancelled", knocks.longest.as_secs()),
-        )),
+        Err(_) => Search::TimedOut,
     }
 }
 
@@ -1245,6 +1288,7 @@ pub(super) mod tests {
         match reached {
             Ok(Reached::At(at, found)) => (at, found),
             Ok(Reached::Nowhere { missed, .. }) => panic!("found nowhere: {missed}"),
+            Ok(Reached::Incomplete(missed)) => panic!("search did not finish: {missed}"),
             Err(f) => panic!("stopped: {} ({})", f.advice, f.raw),
         }
     }
@@ -1253,6 +1297,7 @@ pub(super) mod tests {
         match reached {
             Ok(Reached::Nowhere { missed, .. }) => missed,
             Ok(Reached::At(at, _)) => panic!("found at {at}"),
+            Ok(Reached::Incomplete(missed)) => panic!("search did not finish: {missed}"),
             Err(f) => panic!("stopped: {} ({})", f.advice, f.raw),
         }
     }
@@ -1425,13 +1470,82 @@ pub(super) mod tests {
             }
         });
         let knocks = Knocks { width: 4, answer: Duration::from_secs(10), longest: Duration::from_millis(100), ..QUICK };
-        assert!(matches!(search(local(port).ip(), vec![port; 100], &knocks).await, Search::Stopped(_)));
+        assert!(matches!(search(local(port).ip(), vec![port; 100], &knocks).await, Search::TimedOut));
         timeout(Duration::from_secs(1), async {
             while closed.load(Ordering::Relaxed) < 4 { tokio::time::sleep(Duration::from_millis(5)).await; }
         }).await.expect("cancelled scans must close their sockets");
         assert_eq!(accepted.load(Ordering::Relaxed), 4);
         assert_eq!(closed.load(Ordering::Relaxed), 4);
         server.abort();
+    }
+
+    const DEADLINE: Knocks = Knocks {
+        width: 4, answer: Duration::from_secs(2), longest: Duration::from_millis(150), ..QUICK
+    };
+
+    #[tokio::test]
+    async fn first_search_deadline_still_calls_the_helper_and_verifies_pairing() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(local(0)).unwrap();
+        let addr = socket.local_addr().unwrap();
+        let mut device = Device::with(addr, vec![silent_service().await], &DEADLINE);
+        assert_eq!(device.look(true).await.unwrap(), None);
+        assert!(!device.searched && device.search_incomplete);
+        assert!(device.missing_service().unwrap().advice.contains("time limit"));
+        let called = std::cell::Cell::new(0);
+        let result = device.recover_mobile_data_with(true, true, async { Ok(()) }, async {
+            called.set(called.get() + 1);
+            serve_pairing(socket.listen(128).unwrap());
+            Ok(true)
+        }).await.unwrap();
+        assert_eq!(called.get(), 1);
+        assert_eq!(result, Some(addr));
+        assert!(device.missing_service().is_none());
+    }
+
+    #[tokio::test]
+    async fn second_search_deadline_cannot_skip_the_network_helper() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(local(0)).unwrap();
+        let addr = socket.local_addr().unwrap();
+        let stalls = tokio::net::TcpSocket::new_v4().unwrap();
+        stalls.bind(local(0)).unwrap();
+        let other = other_service().await;
+        let mut device = Device::with(addr, vec![stalls.local_addr().unwrap().port(), other], &DEADLINE);
+        // The reported first sweep completed with only an unrelated TCP listener.
+        assert_eq!(device.look(true).await.unwrap(), None);
+        assert!(device.searched && !device.search_incomplete);
+        assert!(device.missed().contains(&other.to_string()));
+        let listener = stalls.listen(128).unwrap();
+        let stalled = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await { held.push(stream); }
+        });
+        let called = std::cell::Cell::new(0);
+        let started = Instant::now();
+        let result = device.recover_mobile_data_with(true, true, async { Ok(()) }, async {
+            called.set(called.get() + 1);
+            serve_pairing(socket.listen(128).unwrap());
+            Ok(true)
+        }).await.unwrap();
+        assert_eq!(called.get(), 1);
+        assert_eq!(result, Some(addr));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        stalled.abort();
+        let _ = stalled.await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_helper_after_a_search_deadline_stays_cancelled() {
+        let addr = local(closed_port().await);
+        let mut device = Device::with(addr, vec![silent_service().await], &DEADLINE);
+        assert_eq!(device.look(true).await.unwrap(), None);
+        let error = device.recover_mobile_data_with(true, true, async { Ok(()) }, async {
+            Err(Fail::by_user("helper check cancelled"))
+        }).await.unwrap_err();
+        assert!(error.by_user);
+        assert_eq!(error.advice, "helper check cancelled");
+        assert!(device.answered().is_none());
     }
 
     #[tokio::test]
@@ -1511,7 +1625,9 @@ pub(super) mod tests {
         let mut device = Device::with(addr, vec![], &QUICK);
         assert_eq!(device.look(false).await.unwrap(), Some(addr));
         let answered = device
-            .recover_mobile_with(async { panic!("Wi-Fi must stay on its working path") })
+            .recover_mobile_data_with(true, true,
+                async { panic!("Wi-Fi must stay on its working path") },
+                async { panic!("a working service must not change network settings") })
             .await
             .unwrap();
         assert_eq!(answered, Some(addr));
