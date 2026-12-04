@@ -147,6 +147,10 @@ final class MobileDataMode {
     @ObservationIgnored private let overlay = MobileDataOverlay()
     /// Takes the "you can turn it off" note away once the iPhone is online.
     @ObservationIgnored private var noticeWatch: Task<Void, Never>?
+    @ObservationIgnored private var assistantRestoring = false
+    @ObservationIgnored private var activeActions = 0
+    @ObservationIgnored private var attemptedPendingRestore = false
+    private static let assistantPendingKey = "triple.networkAssistant.pendingRestore.v1"
 
     private init() {}
 
@@ -179,6 +183,7 @@ final class MobileDataMode {
             return try await body()
         }
         let action = MobileDataActionContext(feature: feature)
+        activeActions += 1
         defer { finish(action) }
         return try await MobileDataAction.$current.withValue(action) { try await body() }
     }
@@ -190,7 +195,12 @@ final class MobileDataMode {
     }
 
     private func finish(_ action: MobileDataActionContext) {
+        activeActions = max(0, activeActions - 1)
         action.ended = true
+        if UserDefaults.standard.bool(forKey: Self.assistantPendingKey) {
+            Task { @MainActor in await restorePendingAssistant() }
+            return
+        }
         guard action.accepted == true || action.airplaneRequests > 0 else { return }
         log(String(format: "%@ ended after %.0f s: %d tunnel(s) opened in Airplane Mode, Airplane Mode asked for %d time(s).",
                    action.feature.rawValue, Date().timeIntervalSince(action.started),
@@ -224,6 +234,10 @@ final class MobileDataMode {
             return true
         }
         try await ensureAccepted(action)
+        if CompanionMaintenanceSettings.networkAssistantEnabled {
+            UserDefaults.standard.set(true, forKey: Self.assistantPendingKey)
+            try await CompanionMaintenanceSettings.runNetworkAssistant("tunnel-prepare")
+        }
         action.airplaneRequests += 1
         let started = Date()
         log(again ? "the tunnel kept for \(action.feature.rawValue) has closed; asking for Airplane Mode again."
@@ -270,6 +284,9 @@ final class MobileDataMode {
     /// stays open meanwhile. Nothing otherwise.
     func requireInternet(_ need: MobileDataInternetNeed) async throws {
         guard isOn, let action = MobileDataAction.current, !action.ended else { return }
+        if UserDefaults.standard.bool(forKey: Self.assistantPendingKey) {
+            try await restoreAssistant()
+        }
         let links = NetworkStatus.links()
         guard !links.mobileData, !links.wifi else { return }
         action.airplaneRequests += 1
@@ -309,6 +326,13 @@ final class MobileDataMode {
     // MARK: Asking
 
     private func ensureAccepted(_ action: MobileDataActionContext) async throws {
+        if action.accepted == nil, CompanionMaintenanceSettings.networkAssistantEnabled {
+            try await CompanionMaintenanceSettings.runNetworkAssistant("check")
+            try Task.checkCancellation()
+            action.accepted = true
+            isOn = true
+            DeviceConnection.keepsOpenTunnel = true
+        }
         switch action.accepted {
         case true?:
             return
@@ -338,6 +362,33 @@ final class MobileDataMode {
     /// What stops an action whose user would rather use Wi-Fi: it ends like
     /// Cancel, with no error, since the offer already said how.
     private static var declined: Error { CancellationError() }
+
+    /// Also called after a cold launch. A failed restore is retained and is
+    /// attempted once, so returning from Shortcuts cannot cause a jump loop.
+    func recoverAssistantAfterActivation() {
+        guard activeActions == 0, !attemptedPendingRestore,
+              UserDefaults.standard.bool(forKey: Self.assistantPendingKey) else { return }
+        attemptedPendingRestore = true
+        Task { @MainActor in await restorePendingAssistant() }
+    }
+
+    private func restorePendingAssistant() async {
+        guard activeActions == 0, !assistantRestoring else { return }
+        do { try await restoreAssistant() }
+        catch {
+            log("Network assistant restore did not complete: \(error.localizedDescription)")
+            showNotice()
+        }
+    }
+
+    private func restoreAssistant() async throws {
+        guard !assistantRestoring, UserDefaults.standard.bool(forKey: Self.assistantPendingKey) else { return }
+        assistantRestoring = true
+        defer { assistantRestoring = false }
+        try await CompanionMaintenanceSettings.runNetworkAssistant("tunnel-restore")
+        UserDefaults.standard.removeObject(forKey: Self.assistantPendingKey)
+        attemptedPendingRestore = false
+    }
 
     /// Shows `shown` while `body` waits on it, one popup at a time.
     private func withPrompt<T>(_ shown: Prompt, _ body: () async throws -> T) async throws -> T {

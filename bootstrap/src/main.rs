@@ -43,6 +43,7 @@ mod report;
 mod saved;
 mod seed;
 mod sign;
+mod shortcuts;
 mod team;
 mod tunnel;
 mod ui;
@@ -481,6 +482,7 @@ where
 async fn pipeline(args: &Args) -> Result<()> {
     std::fs::create_dir_all(&args.home)
         .map_err(|e| Fail::new(format!("Couldn't create {}.", args.home.display()), e.to_string()))?;
+    shortcuts::initialize(&args.home).await?;
 
     let devmode = args.command == Command::DeveloperMode;
     match args.command {

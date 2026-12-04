@@ -74,8 +74,14 @@ struct SideInstallerApp: App {
                     Task { await engine.importCustomIPA(from: url) }
                 }
             }
-            .onAppear { CompanionShortcutReceiver.refreshCaches() }
-            .onChange(of: scenePhase) { _, _ in CompanionShortcutReceiver.refreshCaches() }
+            .onAppear {
+                CompanionShortcutReceiver.refreshCaches()
+                MobileDataMode.shared.recoverAssistantAfterActivation()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                CompanionShortcutReceiver.refreshCaches()
+                if phase == .active { MobileDataMode.shared.recoverAssistantAfterActivation() }
+            }
         }
     }
 

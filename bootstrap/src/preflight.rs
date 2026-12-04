@@ -340,6 +340,9 @@ impl Device {
         if at.is_some() || !paired || !ui::interactive() {
             return Ok(at);
         }
+        if crate::shortcuts::prepare().await? {
+            return self.look(true).await.map_err(mobile::not_mobile_data);
+        }
         let _guide = mobile::connection_help();
         self.recover_guided_with(&mobile::WAITS, mobile::online).await
     }

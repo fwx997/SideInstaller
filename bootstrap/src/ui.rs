@@ -1344,6 +1344,12 @@ fn interrupt() -> ! {
 }
 
 static STOP_NOTE: OnceLock<&'static str> = OnceLock::new();
+static STOP_CLEANUP: OnceLock<fn()> = OnceLock::new();
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn on_stop_cleanup(cleanup: fn()) {
+    let _ = STOP_CLEANUP.set(cleanup);
+}
 
 /// Synchronous cleanup advice for exits that cannot wait for a network check.
 pub fn stop_note(note: &'static str) {
@@ -1361,6 +1367,9 @@ fn stop_advice(reason: &str, note: Option<&str>) -> String {
 /// screen and, with the page, the signal or the page's Stop. After a run has
 /// already stopped (at the question about the log), it only leaves.
 pub fn stop_now(reason: &str) -> ! {
+    if !STOPPING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        if let Some(cleanup) = STOP_CLEANUP.get() { cleanup(); }
+    }
     let reason = crate::zh::text(reason);
     let reason = stop_advice(&reason, STOP_NOTE.get().copied());
     let reason = reason.as_str();

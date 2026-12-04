@@ -58,6 +58,11 @@ const HEARTBEAT: Duration = Duration::from_secs(5);
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 static SERVER: OnceLock<Server> = OnceLock::new();
+static NETWORK_CALLBACK: OnceLock<fn(&str, &str) -> bool> = OnceLock::new();
+
+pub fn on_network_callback(callback: fn(&str, &str) -> bool) {
+    let _ = NETWORK_CALLBACK.set(callback);
+}
 
 /// Serves the page for this run, from now on; its address.
 pub fn start() -> io::Result<String> {
@@ -605,6 +610,12 @@ fn handle(shared: &Shared, stream: TcpStream) -> io::Result<()> {
             PAGE.as_bytes(),
         ),
         ("GET", "/events") => events(shared, &stream, &request),
+        ("GET", path) if path.starts_with("/network-assistant/") => {
+            let query = request.target.split_once('?').map(|(_, query)| query).unwrap_or("");
+            if !NETWORK_CALLBACK.get().is_some_and(|accept| accept(path, query)) { return refuse(&stream, 409); }
+            if path.ends_with("/success") { return respond(&stream, 200, &[("Content-Type", "text/plain")], b"ok"); }
+            respond(&stream, 303, &[("Location", "minis://")], b"")
+        }
         ("POST", "/answer") => answer(shared, &stream, &request),
         ("POST", "/stop") => stop(shared, &stream, &request),
         (_, "" | "/" | "/events" | "/answer" | "/stop") => refuse(&stream, 405),
@@ -780,6 +791,7 @@ fn reason(status: u16) -> &'static str {
         200 => "OK",
         204 => "No Content",
         301 => "Moved Permanently",
+        303 => "See Other",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",

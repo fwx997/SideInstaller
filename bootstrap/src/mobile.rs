@@ -211,6 +211,7 @@ impl Need {
 
 /// Wait for internet access, with manual guidance only after automatic retries.
 pub async fn require_internet(need: Need) -> Result<()> {
+    crate::shortcuts::restore().await?;
     let waits = Waits {
         automatic: if ASKED_ON.load(Ordering::Relaxed) > 0 { Duration::ZERO } else { WAITS.automatic },
         ..WAITS
@@ -309,6 +310,7 @@ pub fn restart_note() -> Option<&'static str> {
 /// At the end of a run in the mode: the mode's numbers go into the log, and
 /// the user is told to turn Airplane Mode off while it's still on.
 pub async fn wrap_up() {
+    crate::shortcuts::finish().await;
     if !is_on() {
         return;
     }
