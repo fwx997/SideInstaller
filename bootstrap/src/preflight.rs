@@ -1260,13 +1260,12 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_refused_port_sends_siboot_looking_for_the_service() {
         let first = closed_port().await;
-        // Keep the refused port reserved while parallel tests open listeners.
-        let closed_socket = tokio::net::TcpSocket::new_v4().unwrap();
-        closed_socket.bind(local(0)).unwrap();
-        let closed = closed_socket.local_addr().unwrap().port();
+        // A bound but unlistened socket silently drops SYNs on Darwin. Close a
+        // real listener so this fixture exercises a refusal on both platforms.
+        let closed = closed_port().await;
         let (silent, other, service) =
             (silent_service().await, other_service().await, pairing_service().await);
-        let mut ports = vec![closed; 200];
+        let mut ports = vec![closed; QUICK.width + 2];
         ports.extend([silent, other, closed, service]);
 
         let (at, found) = found_at(reach(local(first), ports, &QUICK, true, None).await);
@@ -1351,9 +1350,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn vpn_return_rediscovers_a_moved_service_without_waiting_for_internet_loss() {
         let (home, bridge) = vpn_stub();
-        let old = tokio::net::TcpSocket::new_v4().unwrap();
-        old.bind(local(0)).unwrap();
-        let addr = old.local_addr().unwrap();
+        let addr = local(closed_port().await);
         let moved = tokio::net::TcpSocket::new_v4().unwrap();
         moved.bind(local(0)).unwrap();
         let moved_addr = moved.local_addr().unwrap();
