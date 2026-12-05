@@ -45,10 +45,11 @@ async fn round_trip(mode: &str) {
     let home = &scratch.0;
     let bin = crate::fake_iphone::minis_stub(home);
     let ordinary = mode.starts_with("wifi-") || mode.starts_with("wired-") || mode == "unknown-network";
+    let stale = ordinary && mode != "wifi-unavailable-service";
     let path = if mode.starts_with("wifi-") { "wifi" } else if mode.starts_with("wired-") { "wired" }
         else if mode == "unknown-network" { "unknown" } else { "cellular" };
     std::fs::write(home.join("internet-path"), path).unwrap();
-    if ordinary { std::fs::write(home.join("network-assistant-pending-v1"), "tunnel-restore\n").unwrap(); }
+    if stale { std::fs::write(home.join("network-assistant-pending-v1"), "tunnel-restore\n").unwrap(); }
     let script = include_str!("../tests/network_helper_bridge.py");
     std::fs::write(bin.join("apple-open"), script).unwrap();
     std::fs::write(home.join("mode"), mode).unwrap();
@@ -59,7 +60,7 @@ async fn round_trip(mode: &str) {
     archive.start_file(HELPER_MEMBER, zip::write::SimpleFileOptions::default()).unwrap();
     archive.write_all(b"AEA1signed-shortcut-fixture").unwrap();
     archive.finish().unwrap();
-    if matches!(mode, "installed-helper" | "native-launch-refused" | "retry-late" | "sharing-verified") {
+    if matches!(mode, "installed-helper" | "native-launch-refused" | "retry-late" | "sharing-verified" | "cellular-to-wifi") {
         std::fs::write(home.join("installed"), "yes").unwrap();
     }
     if mode == "incompatible-helper" { std::fs::write(home.join("installed"), "outdated").unwrap(); }
@@ -71,7 +72,8 @@ async fn round_trip(mode: &str) {
         .args([url.as_str(), home.to_str().unwrap()]).stdin(Stdio::null()).spawn().unwrap());
     initialize(home, ipa.to_str()).await.unwrap();
     if ordinary {
-        assert!(has_pending() && !CHANGED_THIS_RUN.load(Ordering::Relaxed));
+        assert_eq!(has_pending(), stale);
+        assert!(!CHANGED_THIS_RUN.load(Ordering::Relaxed));
         assert!(!prepare().await.unwrap(), "ordinary networks must not even check the shortcut");
         let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = reservation.local_addr().unwrap();
@@ -85,7 +87,8 @@ async fn round_trip(mode: &str) {
         finish_on_stop();
         assert!(!home.join("helper-calls").exists());
         assert!(!home.join("airplane").exists() && !home.join("wifi-off").exists());
-        assert!(has_pending() && !crate::mobile::is_on());
+        assert_eq!(has_pending(), stale);
+        assert!(!crate::mobile::is_on());
         assert!(ui::recorded().iter().all(|line| !line.contains("飞行模式") && !line.contains("网络助手")));
         assert_eq!(std::fs::read_to_string(home.join("pairing")).unwrap(), "saved pairing fixture");
         assert_eq!(std::fs::read_to_string(home.join("certificate.p12")).unwrap(), "saved certificate fixture");

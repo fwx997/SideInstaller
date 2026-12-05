@@ -327,7 +327,8 @@ pub async fn reuse(kept: Option<tunnel::Connection>) -> Option<tunnel::Connectio
 
 /// Said with the outcome of a restart that leaves Airplane Mode on.
 pub fn restart_note() -> Option<&'static str> {
-    is_on().then_some("If you turned on Airplane Mode, restore your network settings once the iPhone is back.")
+    (is_on() && (ASKED_ON.load(Ordering::Relaxed) > 0 || crate::shortcuts::needs_restore()))
+        .then_some("If you turned on Airplane Mode, restore your network settings once the iPhone is back.")
 }
 
 /// At the end of a run in the mode: the mode's numbers go into the log, and

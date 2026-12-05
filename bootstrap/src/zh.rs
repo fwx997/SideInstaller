@@ -176,7 +176,7 @@ const EXACT: &[(&str, &str)] = &[
     ("waiting for LocalDevVPN and your return to Open Minis", "等待 LocalDevVPN 连接，并返回 Open Minis"),
     ("Stopped before LocalDevVPN was connected.", "已在连接 LocalDevVPN 前停止。"),
     ("Couldn't open LocalDevVPN. Unlock this iPhone, open LocalDevVPN and connect it, then return to Open Minis and run siboot again. Check that LocalDevVPN is installed.", "无法打开 LocalDevVPN。请确认已安装该应用，解锁设备并手动连接，然后返回 Open Minis 重新运行 siboot。"),
-    ("The connection still isn't ready. Unlock this iPhone, check that LocalDevVPN shows Connected, then return to Open Minis and run siboot again. Cellular data is supported.", "连接尚未就绪。请解锁设备，确认 LocalDevVPN 已连接，再返回 Open Minis 重新运行。支持仅使用蜂窝数据。"),
+    ("The connection still isn't ready. Unlock this iPhone, check that LocalDevVPN shows Connected, then return to Open Minis and run siboot again.", "连接尚未就绪。请解锁设备，确认 LocalDevVPN 已连接，再返回 Open Minis 重新运行。"),
     ("The local service search timed out and has stopped. Check LocalDevVPN and Developer Mode, then try again. The pairing file is kept.", "查找本机服务已超时并停止。请检查 LocalDevVPN 和开发者模式后重试，配对文件已保留。"),
     ("LocalDevVPN stopped carrying the connections while siboot looked for this iPhone's pairing service. Connect LocalDevVPN again (it shows Connected) and run siboot again.", "查找配对服务时 LocalDevVPN 连接中断。请重新连接 LocalDevVPN，确认显示已连接后再运行 siboot。"),
     ("Open Minis couldn't open enough connections to look for this iPhone's pairing service. Close Minis, open it again and run siboot again.", "Open Minis 无法建立足够的连接来查找配对服务。请关闭并重新打开 Minis，再运行 siboot。"),

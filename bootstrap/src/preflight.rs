@@ -778,7 +778,7 @@ async fn recover_vpn(
         Ok(outcome) => outcome,
         Err(_) => Err(Miss::Unreachable(Fail::new(
             "The connection still isn't ready. Unlock this iPhone, check that LocalDevVPN \
-             shows Connected, then return to Open Minis and run siboot again. Cellular data is supported.",
+             shows Connected, then return to Open Minis and run siboot again.",
             format!("VPN recovery timed out after {} s; {last_error}", wait.as_secs()),
         ))),
     }
@@ -1388,15 +1388,15 @@ pub(super) mod tests {
         assert!(!missed.contains("knocked on"), "{missed}");
     }
 
-    /// A refusal is looked past even unasked, since mobile data shows only as
-    /// a complete search finding no pairing service.
+    /// A refusal is looked past even unasked. Missing services do not identify
+    /// the network; unrelated listeners must not hide the actual failure.
     #[tokio::test]
     async fn unrelated_listeners_do_not_hide_the_missing_pairing_service() {
         let (first, closed) = (closed_port().await, closed_port().await);
         let mut device = Device::with(local(first), vec![closed, closed], &QUICK);
         assert_eq!(device.look(false).await.unwrap(), None);
         let f = device.missing_service().expect("no pairing service");
-        assert!(f.advice.contains("cellular data"), "{}", f.advice);
+        assert!(f.advice.contains("LocalDevVPN") && !f.advice.contains("cellular"), "{}", f.advice);
         assert!(f.raw.contains("2 knocked on"), "{}", f.raw);
 
         // The user's cellular log had an unrelated listener on 55154.

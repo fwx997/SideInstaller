@@ -211,6 +211,8 @@ pub async fn initialize(home: &Path, ipa: Option<&str>) -> Result<()> {
 
 fn has_pending() -> bool { PENDING_FILE.get().is_some_and(|path| path.exists()) }
 
+pub fn needs_restore() -> bool { has_pending() && CHANGED_THIS_RUN.load(Ordering::Relaxed) }
+
 fn clear_pending() {
     if let Some(path) = PENDING_FILE.get() { let _ = std::fs::remove_file(path); }
     CHANGED_THIS_RUN.store(false, Ordering::Relaxed);
@@ -327,7 +329,7 @@ async fn prepare_with(path: &Path, action: impl Future<Output = Outcome>) -> Res
 }
 
 pub async fn restore() -> Result<()> {
-    if !has_pending() || !CHANGED_THIS_RUN.load(Ordering::Relaxed) { return Ok(()); }
+    if !needs_restore() { return Ok(()); }
     if matches!(crate::mobile::refresh_network().await, crate::bridge::InternetPath::Wifi | crate::bridge::InternetPath::Wired) {
         CHANGED_THIS_RUN.store(false, Ordering::Relaxed);
         return Ok(());
@@ -352,7 +354,7 @@ pub async fn finish() {
 /// an unconfirmed pending record. A preparation still in flight requires
 /// manual restoration so cleanup cannot race it and re-disable the network.
 fn finish_on_stop() {
-    if !has_pending() || !CHANGED_THIS_RUN.load(Ordering::Relaxed) { return; }
+    if !needs_restore() { return; }
     if REQUEST.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
         ui::warn("网络助手尚在执行，停止后请恢复原网络设置。");
         return;
