@@ -325,9 +325,14 @@ pub async fn reuse(kept: Option<tunnel::Connection>) -> Option<tunnel::Connectio
     }
 }
 
+/// Remind only after this run asked for a radio change that may remain active.
+pub fn needs_network_reminder() -> bool {
+    is_on() && (ASKED_ON.load(Ordering::Relaxed) > 0 || crate::shortcuts::needs_restore())
+}
+
 /// Said with the outcome of a restart that leaves Airplane Mode on.
 pub fn restart_note() -> Option<&'static str> {
-    (is_on() && (ASKED_ON.load(Ordering::Relaxed) > 0 || crate::shortcuts::needs_restore()))
+    needs_network_reminder()
         .then_some("If you turned on Airplane Mode, restore your network settings once the iPhone is back.")
 }
 

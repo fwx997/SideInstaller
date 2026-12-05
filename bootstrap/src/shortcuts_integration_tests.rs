@@ -89,6 +89,7 @@ async fn round_trip(mode: &str) {
         assert!(!home.join("airplane").exists() && !home.join("wifi-off").exists());
         assert_eq!(has_pending(), stale);
         assert!(!crate::mobile::is_on());
+        assert!(!crate::mobile::needs_network_reminder());
         assert!(ui::recorded().iter().all(|line| !line.contains("飞行模式") && !line.contains("网络助手")));
         assert_eq!(std::fs::read_to_string(home.join("pairing")).unwrap(), "saved pairing fixture");
         assert_eq!(std::fs::read_to_string(home.join("certificate.p12")).unwrap(), "saved certificate fixture");
@@ -121,6 +122,7 @@ async fn round_trip(mode: &str) {
     listener.await.unwrap();
     assert!(has_pending() && home.join("airplane").exists());
     assert!(home.join("wifi-off").exists());
+    assert!(crate::mobile::needs_network_reminder());
 
     if mode == "cellular-to-wifi" {
         std::fs::write(home.join("internet-path"), "wifi").unwrap();
@@ -130,6 +132,7 @@ async fn round_trip(mode: &str) {
         finish().await;
         finish_on_stop();
         assert!(!crate::mobile::is_on() && !CHANGED_THIS_RUN.load(Ordering::Relaxed));
+        assert!(!crate::mobile::needs_network_reminder());
         assert!(has_pending(), "an unconfirmed old record must stay passive");
         assert_eq!(std::fs::read_to_string(home.join("helper-calls")).unwrap(), "check\ntunnel-prepare\n");
         return;
@@ -138,6 +141,7 @@ async fn round_trip(mode: &str) {
     // Restore uses another real bridge invocation and one-use HTTP receipt.
     restore().await.unwrap();
     assert!(!has_pending() && !home.join("airplane").exists());
+    assert!(!crate::mobile::needs_network_reminder());
     let calls = std::fs::read_to_string(home.join("helper-calls")).unwrap();
     let needs_setup = matches!(mode, "missing-helper" | "missing-without-callback" | "incompatible-helper" |
         "immediate-add" | "sharing-verified" | "blocked-launch");

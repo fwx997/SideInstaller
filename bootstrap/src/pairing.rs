@@ -342,7 +342,7 @@ pub async fn run_host(
     if setup.keepalive_dir.is_some() {
         notes.push(PLAYER_NOTE);
     }
-    if mobile::is_on() {
+    if mobile::needs_network_reminder() {
         notes.push(AIRPLANE_NOTE);
     }
     notes.push(NO_DEVELOPER_MODE);
