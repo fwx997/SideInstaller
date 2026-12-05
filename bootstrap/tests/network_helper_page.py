@@ -21,7 +21,12 @@ with urlopen(base + "events", timeout=65) as events:
         if event.get("t") != "ask":
             continue
         answer = {"id": event["id"]}
-        if event["kind"] == "choose":
+        if event["kind"] == "choose" and event["question"] == "三合一网络助手":
+            assert not (home / "helper-calls").exists(), "First choice must precede any shortcut launch"
+            assert event["options"] == ["打开快捷指令", "安装快捷指令", "手动连接"]
+            answer["index"] = 1 if mode == "install-before-check" else 0
+            (home / "initial-choice").write_text("before-launch")
+        elif event["kind"] == "choose":
             assert event["question"] == "未收到网络助手响应"
             answer["index"] = 0
         else:

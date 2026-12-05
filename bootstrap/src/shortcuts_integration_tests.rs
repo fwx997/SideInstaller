@@ -24,7 +24,7 @@ fn helper_install_prepare_restore_round_trip() {
             .block_on(round_trip(&mode));
         return;
     }
-    for mode in ["missing-without-callback", "native-launch-refused"] {
+    for mode in ["install-before-check", "missing-without-callback", "native-launch-refused"] {
         let mut child = Command::new(std::env::current_exe().unwrap()).args(["--exact", TEST, "--nocapture"])
             .env(CHILD, mode).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(75);
@@ -77,8 +77,11 @@ async fn round_trip(mode: &str) {
     let calls = std::fs::read_to_string(home.join("helper-calls")).unwrap();
     let expected = if mode == "missing-without-callback" {
         "check\ninstall\ncheck\ntunnel-prepare\ntunnel-restore\n"
+    } else if mode == "install-before-check" {
+        "install\ncheck\ntunnel-prepare\ntunnel-restore\n"
     } else { "check\ntunnel-prepare\ntunnel-restore\n" };
     assert_eq!(calls, expected);
+    assert_eq!(std::fs::read_to_string(home.join("initial-choice")).unwrap(), "before-launch");
     assert_eq!(std::fs::read_to_string(home.join("pairing")).unwrap(), "saved pairing fixture");
     assert_eq!(std::fs::read_to_string(home.join("certificate.p12")).unwrap(), "saved certificate fixture");
     assert!(REQUEST.lock().unwrap().is_none());

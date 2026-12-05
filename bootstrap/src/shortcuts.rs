@@ -179,7 +179,7 @@ fn clear_pending() {
 
 async fn ensure_ready() -> Result<bool> {
     if VERIFIED.load(Ordering::Relaxed) { return Ok(true); }
-    let ready = ensure_ready_with(check_helper, add_helper, setup_choice).await?;
+    let ready = ensure_ready_with(initial_choice(), check_helper, add_helper, setup_choice).await?;
     VERIFIED.store(ready, Ordering::Relaxed);
     if ready { ui::ok("网络助手已就绪"); }
     Ok(ready)
@@ -195,6 +195,16 @@ async fn check_helper() -> Outcome {
 #[derive(Clone, Copy)]
 enum SetupAction { Add, Retry, Manual, Cancel }
 
+fn initial_choice() -> SetupAction {
+    let options = ["打开快捷指令", "安装快捷指令", "手动连接"].map(str::to_owned);
+    match ui::choose(NAME, &options) {
+        Some(0) => SetupAction::Retry,
+        Some(1) => SetupAction::Add,
+        Some(2) => SetupAction::Manual,
+        _ => SetupAction::Cancel,
+    }
+}
+
 fn setup_choice(result: Outcome) -> SetupAction {
     let title = match result {
         Outcome::Missing => "仍未找到网络助手",
@@ -202,7 +212,7 @@ fn setup_choice(result: Outcome) -> SetupAction {
         Outcome::Rejected => "无法打开快捷指令",
         _ => "未收到网络助手响应",
     };
-    let options = ["添加网络助手", "重新检测", "手动连接"].map(str::to_owned);
+    let options = ["安装快捷指令", "重新检测", "手动连接"].map(str::to_owned);
     match ui::choose(title, &options) {
         Some(0) => SetupAction::Add,
         Some(1) => SetupAction::Retry,
@@ -211,9 +221,9 @@ fn setup_choice(result: Outcome) -> SetupAction {
     }
 }
 
-/// Missing helpers open installation immediately. An absent receipt offers
-/// installation or retry, without claiming absence or silently choosing manual.
-async fn ensure_ready_with<C, CF, A, AF>(mut check: C, mut add: A, choose: impl Fn(Outcome) -> SetupAction) -> Result<bool>
+/// Offer installation before any shortcut launch or timeout. After adding,
+/// verify the helper before continuing with any radio changes.
+async fn ensure_ready_with<C, CF, A, AF>(initial: SetupAction, mut check: C, mut add: A, choose: impl Fn(Outcome) -> SetupAction) -> Result<bool>
 where
     C: FnMut() -> CF,
     CF: Future<Output = Outcome>,
@@ -221,11 +231,8 @@ where
     AF: Future<Output = bool>,
 {
     let mut offered = false;
+    let mut action = initial;
     loop {
-        let result = check().await;
-        if result == Outcome::Verified { return Ok(true); }
-        if result == Outcome::Cancelled { return Err(Fail::by_user("已取消网络助手检测。")); }
-        let action = if result == Outcome::Missing && !offered { SetupAction::Add } else { choose(result) };
         match action {
             SetupAction::Add => {
                 offered = true;
@@ -235,6 +242,10 @@ where
             SetupAction::Manual => return Ok(false),
             SetupAction::Cancel => return Err(Fail::by_user("已取消网络助手设置。")),
         }
+        let result = check().await;
+        if result == Outcome::Verified { return Ok(true); }
+        if result == Outcome::Cancelled { return Err(Fail::by_user("已取消网络助手检测。")); }
+        action = if result == Outcome::Missing && !offered { SetupAction::Add } else { choose(result) };
     }
 }
 
@@ -353,8 +364,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn initial_install_choice_adds_before_any_check_or_timeout() {
+        let installed = std::cell::Cell::new(false);
+        let ready = ensure_ready_with(SetupAction::Add,
+            || { assert!(installed.get(), "installation must precede the first check"); std::future::ready(Outcome::Verified) },
+            || { installed.set(true); std::future::ready(true) },
+            |_| panic!("a successful addition must continue")).await.unwrap();
+        assert!(ready);
+    }
+
+    #[tokio::test]
+    async fn initial_manual_or_cancel_choice_never_opens_shortcuts() {
+        for action in [SetupAction::Manual, SetupAction::Cancel] {
+            let result = ensure_ready_with(action,
+                || async { panic!("no helper launch before an explicit open choice") },
+                || async { panic!("no installation before an explicit install choice") },
+                |_| panic!("no follow-up prompt")).await;
+            match action {
+                SetupAction::Manual => assert!(!result.unwrap()),
+                SetupAction::Cancel => assert!(result.unwrap_err().by_user),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn installed_helper_continues_without_installation_or_prompt() {
-        let ready = ensure_ready_with(|| std::future::ready(Outcome::Verified),
+        let ready = ensure_ready_with(SetupAction::Retry, || std::future::ready(Outcome::Verified),
             || async { panic!("an installed helper must not be added again") },
             |_| panic!("an installed helper must continue directly")).await.unwrap();
         assert!(ready);
@@ -364,7 +400,7 @@ mod tests {
     async fn missing_helper_opens_installation_then_verifies_before_continuing() {
         let mut outcomes = [Outcome::Missing, Outcome::Verified].into_iter();
         let mut additions = 0;
-        let ready = ensure_ready_with(|| std::future::ready(outcomes.next().unwrap()),
+        let ready = ensure_ready_with(SetupAction::Retry, || std::future::ready(outcomes.next().unwrap()),
             || { additions += 1; std::future::ready(true) },
             |_| panic!("a confirmed missing helper must open installation directly")).await.unwrap();
         assert!(ready);
@@ -377,7 +413,7 @@ mod tests {
         for unconfirmed in [Outcome::Unknown, Outcome::Failed, Outcome::Incompatible, Outcome::Rejected] {
             let mut outcomes = [unconfirmed.clone(), Outcome::Verified].into_iter();
             let mut additions = 0;
-            let ready = ensure_ready_with(|| std::future::ready(outcomes.next().unwrap()),
+            let ready = ensure_ready_with(SetupAction::Retry, || std::future::ready(outcomes.next().unwrap()),
                 || { additions += 1; std::future::ready(true) },
                 |seen| { assert_eq!(seen, unconfirmed); SetupAction::Add }).await.unwrap();
             assert!(ready);
@@ -388,7 +424,7 @@ mod tests {
     #[tokio::test]
     async fn retry_does_not_reinstall_an_existing_helper() {
         let mut outcomes = [Outcome::Unknown, Outcome::Verified].into_iter();
-        let ready = ensure_ready_with(|| std::future::ready(outcomes.next().unwrap()),
+        let ready = ensure_ready_with(SetupAction::Retry, || std::future::ready(outcomes.next().unwrap()),
             || async { panic!("retry must not install") },
             |_| SetupAction::Retry).await.unwrap();
         assert!(ready);
@@ -397,7 +433,7 @@ mod tests {
     #[tokio::test]
     async fn unsuccessful_addition_does_not_loop_or_report_success() {
         let mut additions = 0;
-        let stopped = ensure_ready_with(|| std::future::ready(Outcome::Missing),
+        let stopped = ensure_ready_with(SetupAction::Retry, || std::future::ready(Outcome::Missing),
             || { additions += 1; std::future::ready(true) },
             |_| SetupAction::Cancel).await.unwrap_err();
         assert!(stopped.by_user);
@@ -406,15 +442,15 @@ mod tests {
 
     #[tokio::test]
     async fn manual_connection_requires_an_explicit_choice_and_cancel_stops() {
-        let manual = ensure_ready_with(|| std::future::ready(Outcome::Unknown),
+        let manual = ensure_ready_with(SetupAction::Retry, || std::future::ready(Outcome::Unknown),
             || async { panic!("manual selection must not install") },
             |_| SetupAction::Manual).await.unwrap();
         assert!(!manual);
-        let cancelled = ensure_ready_with(|| std::future::ready(Outcome::Cancelled),
+        let cancelled = ensure_ready_with(SetupAction::Retry, || std::future::ready(Outcome::Cancelled),
             || async { panic!("cancel must not install") },
             |_| panic!("cancel must not open another prompt")).await.unwrap_err();
         assert!(cancelled.by_user);
-        let cancelled_add = ensure_ready_with(|| std::future::ready(Outcome::Missing),
+        let cancelled_add = ensure_ready_with(SetupAction::Retry, || std::future::ready(Outcome::Missing),
             || std::future::ready(false), |_| panic!("must open installation")).await.unwrap_err();
         assert!(cancelled_add.by_user);
     }
