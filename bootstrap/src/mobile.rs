@@ -363,14 +363,12 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_continues_once_the_pairing_service_answers() {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = socket.local_addr().unwrap();
+        let addr = closed_port().await;
         // The listener comes up a little later, as remotepairingd's does once
         // Airplane Mode is on.
         let opened = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(120)).await;
-            crate::preflight::tests::serve_pairing(socket.listen(128).unwrap());
+            crate::preflight::tests::serve_pairing(TcpListener::bind(addr).await.unwrap());
         });
         let seen = retry_connection_with(addr, &QUICK).await;
         assert_eq!(seen, Seen::Answers);

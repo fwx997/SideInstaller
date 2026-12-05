@@ -1415,9 +1415,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn missing_service_can_recover_after_the_network_changes() {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind(local(0)).unwrap();
-        let addr = socket.local_addr().unwrap();
+        let addr = local(closed_port().await);
         let other = other_service().await;
         let mut device = Device::with(addr, vec![other], &QUICK);
         let timed_out = Err(Miss::Silent(Fail::new("default port timed out", "8 s timeout")));
@@ -1428,7 +1426,7 @@ pub(super) mod tests {
         assert_eq!(device.look(true).await.unwrap(), None);
         let answered = device
             .recover_mobile_with(async {
-                serve_pairing(socket.listen(128).unwrap());
+                serve_pairing(TcpListener::bind(addr).await.unwrap());
                 Ok(())
             })
             .await
@@ -1441,9 +1439,7 @@ pub(super) mod tests {
     async fn vpn_return_rediscovers_a_moved_service_without_waiting_for_internet_loss() {
         let (home, bridge) = vpn_stub();
         let addr = local(closed_port().await);
-        let moved = tokio::net::TcpSocket::new_v4().unwrap();
-        moved.bind(local(0)).unwrap();
-        let moved_addr = moved.local_addr().unwrap();
+        let moved_addr = local(closed_port().await);
         let pairing = home.join("existing-pairing");
         std::fs::write(&pairing, "keep this saved pairing").unwrap();
         // Native open succeeds and Minis is back. A refusal proves the route,
@@ -1454,7 +1450,7 @@ pub(super) mod tests {
         assert_eq!(device.look_after(first, true).await.unwrap(), None);
         let opens = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(80)).await;
-            serve_pairing(moved.listen(128).unwrap());
+            serve_pairing(TcpListener::bind(moved_addr).await.unwrap());
         });
         // Production retry: the original port stays closed and no internet
         // outage or user input is supplied. The old 10-minute gate times out
@@ -1473,9 +1469,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn verified_cached_port_skips_the_full_sweep_and_rejects_a_stale_hint() {
-        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
-        reserved.bind(local(0)).unwrap();
-        let asked = reserved.local_addr().unwrap();
+        let asked = local(closed_port().await);
         let service = pairing_service().await;
         let mut device = Device::with(asked, vec![other_service().await; MOST_OPEN + 1], &QUICK);
         device.hinted = vec![other_service().await, service];
@@ -1486,9 +1480,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn a_fast_refusal_cannot_turn_the_search_into_an_unpaced_socket_loop() {
-        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
-        reserved.bind(local(0)).unwrap();
-        let port = reserved.local_addr().unwrap().port();
+        let port = closed_port().await;
         let knocks = Knocks { launch_every: Duration::from_millis(10), ..QUICK };
         let started = Instant::now();
         let result = search(local(port).ip(), vec![port; 20], &knocks).await;
@@ -1634,12 +1626,8 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn guided_recovery_finds_a_new_port_after_automatic_retries_failed() {
-        let old = tokio::net::TcpSocket::new_v4().unwrap();
-        old.bind(local(0)).unwrap();
-        let asked = old.local_addr().unwrap();
-        let moved = tokio::net::TcpSocket::new_v4().unwrap();
-        moved.bind(local(0)).unwrap();
-        let at = moved.local_addr().unwrap();
+        let asked = local(closed_port().await);
+        let at = local(closed_port().await);
         let unrelated = other_service().await;
         let mut device = Device::with(asked, vec![at.port(), unrelated], &QUICK);
         device.hinted = vec![unrelated];
@@ -1647,7 +1635,7 @@ pub(super) mod tests {
         assert_eq!(device.recover_mobile_with(async { Ok(()) }).await.unwrap(), None);
         let opens = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(40)).await;
-            serve_pairing(moved.listen(128).unwrap());
+            serve_pairing(TcpListener::bind(at).await.unwrap());
         });
         let waits = mobile::Waits {
             guided: Duration::from_millis(120), online_every: Duration::from_millis(20),
@@ -1662,9 +1650,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn guided_offline_with_only_an_unrelated_listener_is_not_a_pairing() {
-        let old = tokio::net::TcpSocket::new_v4().unwrap();
-        old.bind(local(0)).unwrap();
-        let asked = old.local_addr().unwrap();
+        let asked = local(closed_port().await);
         let unrelated = other_service().await;
         let mut device = Device::with(asked, vec![unrelated], &QUICK);
         device.hinted = vec![unrelated];
