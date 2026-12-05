@@ -150,8 +150,7 @@ pub fn connection_help() -> ConnectionGuide {
             "Return to Open Minis. Keep Airplane Mode on until siboot asks you to restore internet access after opening the local tunnel.",
         ],
         &[
-            "Automatic retries did not find the pairing service. A connected VPN alone does not open that service, and siboot cannot switch Airplane Mode for you.",
-            "You can also connect to Wi-Fi or another phone's hotspot. A verified local connection continues automatically.",
+            "连接成功后自动继续。",
         ],
     );
     ui::status("waiting for the local connection; follow the steps below");

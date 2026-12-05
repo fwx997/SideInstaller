@@ -1,6 +1,7 @@
 //! One shared helper, with a no-op version check and one-use local receipts.
 //! The helper returns Minis to the foreground before delivering its receipt.
 use std::path::{Path, PathBuf};
+use std::future::Future;
 use std::sync::{atomic::{AtomicBool, Ordering}, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -15,9 +16,11 @@ const NAME: &str = "三合一网络助手";
 const PROTOCOL: &str = "lc-network-v1";
 const INSTALL_URL: &str = "https://fwxx.fun/siboot/b328eb446a58557159258d00/%E4%B8%89%E5%90%88%E4%B8%80%E7%BD%91%E7%BB%9C%E5%8A%A9%E6%89%8B.shortcut";
 const WAIT: Duration = Duration::from_secs(60);
+const CHECK_WAIT: Duration = Duration::from_secs(15);
 static VERIFIED: AtomicBool = AtomicBool::new(false);
 static PENDING_FILE: OnceLock<PathBuf> = OnceLock::new();
 static REQUEST: Mutex<Option<Request>> = Mutex::new(None);
+static INSTALL_HANDOFF: Mutex<Option<Uuid>> = Mutex::new(None);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Outcome { Verified, Missing, Cancelled, Failed, Incompatible, Unknown, Rejected }
@@ -73,6 +76,40 @@ impl Drop for RequestGuard {
     }
 }
 
+/// Visible only while this request is live, so an expired radio-change URL
+/// cannot be opened from a previous step or replayed after installation.
+struct Handoff(Uuid);
+impl Handoff {
+    fn show(label: &str, url: &str) -> Self {
+        let id = Uuid::new_v4();
+        web::send(json!({"t": "handoff", "id": id.to_string(), "label": label, "url": url}));
+        Self(id)
+    }
+
+    fn installation() -> Self {
+        let id = Uuid::new_v4();
+        *INSTALL_HANDOFF.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+        web::send(json!({"t": "handoff", "id": id.to_string(), "label": "打开助手下载", "external": true}));
+        Self(id)
+    }
+}
+impl Drop for Handoff {
+    fn drop(&mut self) {
+        let mut install = INSTALL_HANDOFF.lock().unwrap_or_else(|e| e.into_inner());
+        if *install == Some(self.0) { *install = None; }
+        web::send(json!({"t": "handoff_end", "id": self.0.to_string()}));
+    }
+}
+
+/// Download outside the embedded WebView, which has no file-download handler.
+/// Only the current installation prompt can open the fixed signed helper URL.
+pub fn open_installation(token: &str) -> bool {
+    let active = *INSTALL_HANDOFF.lock().unwrap_or_else(|e| e.into_inner());
+    if active.is_none() || Uuid::parse_str(token).ok() != active { return false; }
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false; };
+    runtime.block_on(open_helper(&Bridge::from_env(), INSTALL_URL))
+}
+
 fn launch_url(base: &str, operation: &str, token: Uuid) -> Url {
     let callback = format!("{base}network-assistant/{token}/");
     let input = json!({"operation": operation, "callback": format!("{callback}success")}).to_string();
@@ -96,7 +133,9 @@ async fn run(operation: &str) -> Outcome {
     let _guard = RequestGuard(token);
     let bridge = Bridge::from_env();
     let url = launch_url(&page.url(), operation, token);
-    if !matches!(bridge.open_url(url.as_str()).await, Ok(true)) { return Outcome::Rejected; }
+    let _handoff = Handoff::show("打开网络助手", url.as_str());
+    ui::detail(&format!("network helper launch requested: {operation}"));
+    let opened = open_helper(&bridge, url.as_str()).await;
     let wait = async {
         loop {
             let result = REQUEST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|r| r.outcome.clone());
@@ -106,7 +145,21 @@ async fn run(operation: &str) -> Outcome {
             sleep(Duration::from_secs(1)).await;
         }
     };
-    timeout(WAIT, wait).await.unwrap_or(Outcome::Unknown)
+    let limit = if operation == "check" { CHECK_WAIT } else { WAIT };
+    timeout(limit, wait).await.unwrap_or(if opened { Outcome::Unknown } else { Outcome::Rejected })
+}
+
+async fn open_helper(bridge: &Bridge, url: &str) -> bool {
+    match bridge.open_url(url).await {
+        Ok(opened) => {
+            ui::detail(if opened { "network helper launch accepted by iOS" } else { "iOS refused automatic helper launch; the page button remains available" });
+            opened
+        }
+        Err(error) => {
+            ui::detail(&format!("network helper launch bridge failed: {}; use the page button", error.code().unwrap_or("unavailable")));
+            false
+        }
+    }
 }
 
 pub async fn initialize(home: &Path) -> Result<()> {
@@ -125,44 +178,84 @@ fn clear_pending() {
 
 async fn ensure_ready() -> Result<bool> {
     if VERIFIED.load(Ordering::Relaxed) { return Ok(true); }
-    ui::status("正在检测三合一网络助手（不修改网络）");
-    let result = run("check").await;
-    if result == Outcome::Verified {
-        VERIFIED.store(true, Ordering::Relaxed);
-        ui::ok("已检测到网络助手，将直接使用");
-        return Ok(true);
-    }
-    if result == Outcome::Cancelled { return Err(Fail::by_user("已取消网络助手检测。")); }
-    if result != Outcome::Missing {
-        ui::note("尚未确认网络助手的版本或执行结果，将显示手动操作步骤；这不表示助手未添加。");
-        return Ok(false);
-    }
-    add_missing_helper().await
+    let ready = ensure_ready_with(check_helper, add_helper, setup_choice).await?;
+    VERIFIED.store(ready, Ordering::Relaxed);
+    if ready { ui::ok("网络助手已就绪"); }
+    Ok(ready)
 }
 
-async fn add_missing_helper() -> Result<bool> {
-    let options = ["添加网络助手", "使用手动操作"].map(str::to_owned);
-    if ui::choose("未找到三合一网络助手", &options) != Some(0) { return Ok(false); }
-    if !matches!(Bridge::from_env().open_url(INSTALL_URL).await, Ok(true)) {
-        ui::link("添加三合一网络助手", INSTALL_URL);
-        return Ok(false);
+async fn check_helper() -> Outcome {
+    ui::status("正在检测网络助手");
+    let result = run("check").await;
+    ui::detail(&format!("network helper check: {result:?}"));
+    result
+}
+
+#[derive(Clone, Copy)]
+enum SetupAction { Add, Retry, Manual, Cancel }
+
+fn setup_choice(result: Outcome) -> SetupAction {
+    let title = match result {
+        Outcome::Missing => "仍未找到网络助手",
+        Outcome::Incompatible => "网络助手需要更新",
+        Outcome::Rejected => "无法打开快捷指令",
+        _ => "未收到网络助手响应",
+    };
+    let options = ["添加网络助手", "重新检测", "手动连接"].map(str::to_owned);
+    match ui::choose(title, &options) {
+        Some(0) => SetupAction::Add,
+        Some(1) => SetupAction::Retry,
+        Some(2) => SetupAction::Manual,
+        _ => SetupAction::Cancel,
     }
-    if !ui::get_ready("添加后返回 Open Minis", &["在系统快捷指令中点“添加快捷指令”，保留名称“三合一网络助手”。"],
-                      &["已有助手无需重复添加；取消或超时可重试检测。"], "已添加，重新检测") { return Ok(false); }
-    let ready = run("check").await == Outcome::Verified;
-    VERIFIED.store(ready, Ordering::Relaxed);
-    Ok(ready)
+}
+
+/// Missing helpers open installation immediately. An absent receipt offers
+/// installation or retry, without claiming absence or silently choosing manual.
+async fn ensure_ready_with<C, CF, A, AF>(mut check: C, mut add: A, choose: impl Fn(Outcome) -> SetupAction) -> Result<bool>
+where
+    C: FnMut() -> CF,
+    CF: Future<Output = Outcome>,
+    A: FnMut() -> AF,
+    AF: Future<Output = bool>,
+{
+    let mut offered = false;
+    loop {
+        let result = check().await;
+        if result == Outcome::Verified { return Ok(true); }
+        if result == Outcome::Cancelled { return Err(Fail::by_user("已取消网络助手检测。")); }
+        let action = if result == Outcome::Missing && !offered { SetupAction::Add } else { choose(result) };
+        match action {
+            SetupAction::Add => {
+                offered = true;
+                if !add().await { return Err(Fail::by_user("已取消添加网络助手。")); }
+            }
+            SetupAction::Retry => {}
+            SetupAction::Manual => return Ok(false),
+            SetupAction::Cancel => return Err(Fail::by_user("已取消网络助手设置。")),
+        }
+    }
+}
+
+async fn add_helper() -> bool {
+    ui::status("正在打开网络助手添加页面");
+    let _handoff = Handoff::installation();
+    open_helper(&Bridge::from_env(), INSTALL_URL).await;
+    ui::get_ready("添加网络助手", &["打开下载的快捷指令，点“添加”，然后返回 Open Minis。"], &[], "已添加，继续")
 }
 
 /// Returns false only when the user can safely follow the existing manual path.
 pub async fn prepare() -> Result<bool> {
     if web::page().is_none() || !ensure_ready().await? { return Ok(false); }
     let Some(path) = PENDING_FILE.get() else { return Ok(false); };
+    prepare_with(path, run("tunnel-prepare")).await
+}
+
+async fn prepare_with(path: &Path, action: impl Future<Output = Outcome>) -> Result<bool> {
     std::fs::write(path, "tunnel-restore\n").map_err(|error| Fail::new("无法保存网络恢复状态，未改变网络。", error.to_string()))?;
     ui::status("正在调用网络助手准备本机连接");
-    match run("tunnel-prepare").await {
+    match action.await {
         Outcome::Verified => Ok(true),
-        Outcome::Rejected => { clear_pending(); Ok(false) }
         result => Err(Fail::new("网络助手尚未确认完成，正在尝试恢复网络。请返回 Open Minis；如仍处于飞行模式，请手动关闭。",
                                 format!("network helper preparation: {result:?}"))),
     }
@@ -202,6 +295,10 @@ fn finish_on_stop() {
     });
     let _ = worker.join();
 }
+
+#[cfg(test)]
+#[path = "shortcuts_integration_tests.rs"]
+mod integration_tests;
 
 #[cfg(test)]
 mod tests {
@@ -252,5 +349,84 @@ mod tests {
         assert_eq!(input["operation"], "tunnel-prepare");
         assert_eq!(input["callback"], format!("http://127.0.0.1:9876/private/network-assistant/{token}/success"));
         assert!(pairs["x-error"].ends_with(&format!("{token}/error")));
+    }
+
+    #[tokio::test]
+    async fn installed_helper_continues_without_installation_or_prompt() {
+        let ready = ensure_ready_with(|| std::future::ready(Outcome::Verified),
+            || async { panic!("an installed helper must not be added again") },
+            |_| panic!("an installed helper must continue directly")).await.unwrap();
+        assert!(ready);
+    }
+
+    #[tokio::test]
+    async fn missing_helper_opens_installation_then_verifies_before_continuing() {
+        let mut outcomes = [Outcome::Missing, Outcome::Verified].into_iter();
+        let mut additions = 0;
+        let ready = ensure_ready_with(|| std::future::ready(outcomes.next().unwrap()),
+            || { additions += 1; std::future::ready(true) },
+            |_| panic!("a confirmed missing helper must open installation directly")).await.unwrap();
+        assert!(ready);
+        assert_eq!(additions, 1);
+        assert!(outcomes.next().is_none());
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_check_can_install_and_resume_instead_of_falling_into_manual() {
+        for unconfirmed in [Outcome::Unknown, Outcome::Failed, Outcome::Incompatible, Outcome::Rejected] {
+            let mut outcomes = [unconfirmed.clone(), Outcome::Verified].into_iter();
+            let mut additions = 0;
+            let ready = ensure_ready_with(|| std::future::ready(outcomes.next().unwrap()),
+                || { additions += 1; std::future::ready(true) },
+                |seen| { assert_eq!(seen, unconfirmed); SetupAction::Add }).await.unwrap();
+            assert!(ready);
+            assert_eq!(additions, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_does_not_reinstall_an_existing_helper() {
+        let mut outcomes = [Outcome::Unknown, Outcome::Verified].into_iter();
+        let ready = ensure_ready_with(|| std::future::ready(outcomes.next().unwrap()),
+            || async { panic!("retry must not install") },
+            |_| SetupAction::Retry).await.unwrap();
+        assert!(ready);
+    }
+
+    #[tokio::test]
+    async fn unsuccessful_addition_does_not_loop_or_report_success() {
+        let mut additions = 0;
+        let stopped = ensure_ready_with(|| std::future::ready(Outcome::Missing),
+            || { additions += 1; std::future::ready(true) },
+            |_| SetupAction::Cancel).await.unwrap_err();
+        assert!(stopped.by_user);
+        assert_eq!(additions, 1);
+    }
+
+    #[tokio::test]
+    async fn manual_connection_requires_an_explicit_choice_and_cancel_stops() {
+        let manual = ensure_ready_with(|| std::future::ready(Outcome::Unknown),
+            || async { panic!("manual selection must not install") },
+            |_| SetupAction::Manual).await.unwrap();
+        assert!(!manual);
+        let cancelled = ensure_ready_with(|| std::future::ready(Outcome::Cancelled),
+            || async { panic!("cancel must not install") },
+            |_| panic!("cancel must not open another prompt")).await.unwrap_err();
+        assert!(cancelled.by_user);
+        let cancelled_add = ensure_ready_with(|| std::future::ready(Outcome::Missing),
+            || std::future::ready(false), |_| panic!("must open installation")).await.unwrap_err();
+        assert!(cancelled_add.by_user);
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_radio_changes_always_keep_the_recovery_record() {
+        for outcome in [Outcome::Rejected, Outcome::Unknown, Outcome::Failed, Outcome::Cancelled] {
+            let path = std::env::temp_dir().join(format!("siboot-pending-{}", Uuid::new_v4()));
+            let failed = prepare_with(&path, async { outcome }).await.is_err();
+            let retained = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert!(failed);
+            assert_eq!(retained, "tunnel-restore\n");
+        }
     }
 }

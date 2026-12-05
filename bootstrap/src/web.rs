@@ -617,8 +617,16 @@ fn handle(shared: &Shared, stream: TcpStream) -> io::Result<()> {
             respond(&stream, 303, &[("Location", "minis://")], b"")
         }
         ("POST", "/answer") => answer(shared, &stream, &request),
+        ("POST", "/open-helper") => {
+            let body = match posted_json(shared, &request) {
+                Ok(body) => body,
+                Err(status) => return refuse(&stream, status),
+            };
+            let opened = body.get("id").and_then(Value::as_str).is_some_and(crate::shortcuts::open_installation);
+            respond(&stream, if opened { 204 } else { 409 }, &[], b"")
+        }
         ("POST", "/stop") => stop(shared, &stream, &request),
-        (_, "" | "/" | "/events" | "/answer" | "/stop") => refuse(&stream, 405),
+        (_, "" | "/" | "/events" | "/answer" | "/open-helper" | "/stop") => refuse(&stream, 405),
         _ => refuse(&stream, 404),
     }
 }

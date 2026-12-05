@@ -39,7 +39,7 @@ async function checkPage(browser, name, viewport) {
   });
   await page.route('https://siboot.test/**', async route => {
     const request = route.request(), url = new URL(request.url());
-    if (url.pathname.endsWith('/answer') || url.pathname.endsWith('/stop')) {
+    if (url.pathname.endsWith('/answer') || url.pathname.endsWith('/stop') || url.pathname.endsWith('/open-helper')) {
       actions.push({ path: url.pathname, fields: request.postDataJSON() });
       return route.fulfill({ contentType: 'application/json', body: '{}' });
     }
@@ -49,7 +49,7 @@ async function checkPage(browser, name, viewport) {
     await page.goto('https://siboot.test/run/');
     assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
     await page.getByRole('heading', { name: '正在连接 siboot…' }).waitFor();
-    await emit(page, { t: 'header', version: '0.22.1-triple.5', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
+    await emit(page, { t: 'header', version: '0.22.1-triple.8', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
     await emit(page, { t: 'plan', steps: ['检查网络与安装包', '配对这台设备', '连接设备', '签名', '安装'] });
     await emit(page, { t: 'step', n: 1, title: '正在下载完整更新包' });
     await emit(page, { t: 'progress', label: '下载', bytes: true, done: 10 * 1048576, total: 20 * 1048576 });
@@ -116,12 +116,50 @@ async function checkPage(browser, name, viewport) {
     assert.equal(await page.locator('.guide').count(), 0);
     assert.equal(await page.getByRole('button', { name: '尝试蜂窝数据模式', exact: true }).count(), 0);
     assert(!/下面的步骤|下方提示/.test(await page.locator('body').textContent()));
+    const helperURL = 'shortcuts://x-callback-url/run-shortcut?name=example&input=text';
+    await emit(page, { t: 'handoff', id: 'check-1', label: '打开网络助手', url: helperURL });
+    assert.equal(await page.getByRole('link', { name: '打开网络助手' }).getAttribute('href'), helperURL);
+    await emit(page, { t: 'handoff_end', id: 'stale-id' });
+    assert.equal(await page.getByRole('link', { name: '打开网络助手' }).count(), 1);
+    await emit(page, { t: 'handoff_end', id: 'check-1' });
+    assert.equal(await page.getByRole('link', { name: '打开网络助手' }).count(), 0);
+    await emit(page, {
+      t: 'ask', id: 11, kind: 'choose', question: '未收到网络助手响应',
+      options: ['添加网络助手', '重新检测', '手动连接'],
+    });
+    assert.equal(await page.locator('.guide').count(), 0);
+    await page.screenshot({ path: path.join(output, 'siboot-' + name + '-helper-choice.png'), fullPage: true });
+    await answer(page, () => page.getByRole('button', { name: '添加网络助手', exact: true }).click(), { id: 11, index: 0 });
+    await emit(page, { t: 'handoff', id: 'install-1', label: '打开助手下载', external: true });
+    const openRequest = page.waitForRequest(value => value.url().endsWith('/open-helper'));
+    await page.getByRole('button', { name: '打开助手下载', exact: true }).click();
+    assert.deepEqual((await openRequest).postDataJSON(), { id: 'install-1' });
+    await emit(page, {
+      t: 'ask', id: 12, kind: 'ready', question: '添加网络助手',
+      steps: ['打开下载的快捷指令，点“添加”，然后返回 Open Minis。'], notes: [], button: '已添加，继续',
+    });
+    await page.screenshot({ path: path.join(output, 'siboot-' + name + '-helper-add.png'), fullPage: true });
+    await answer(page, () => page.getByRole('button', { name: '已添加，继续', exact: true }).click(), { id: 12, go: true });
+    await emit(page, { t: 'handoff_end', id: 'install-1' });
+    assert.equal(await page.getByRole('button', { name: '打开助手下载' }).count(), 0);
+    await emit(page, { t: 'status', text: '正在检测网络助手' });
+    await emit(page, { t: 'ok', text: '网络助手已就绪' });
+    assert.equal(await page.locator('.guide').count(), 0);
+    await page.getByText('网络助手已就绪', { exact: true }).waitFor();
+    await emit(page, {
+      t: 'ask', id: 13, kind: 'choose', question: '未收到网络助手响应',
+      options: ['添加网络助手', '重新检测', '手动连接'],
+    });
+    await answer(page, () => page.getByRole('button', { name: '重新检测', exact: true }).click(), { id: 13, index: 1 });
+    await emit(page, {
+      t: 'ask', id: 14, kind: 'choose', question: '未收到网络助手响应',
+      options: ['添加网络助手', '重新检测', '手动连接'],
+    });
+    await answer(page, () => page.getByRole('button', { name: '手动连接', exact: true }).click(), { id: 14, index: 2 });
     await emit(page, {
       t: 'guide', title: '恢复本机配对连接',
-      steps: ['若当前仅使用蜂窝数据，请打开控制中心，开启飞行模式；保持 Wi-Fi 关闭、LocalDevVPN 连接。',
-        '返回 Open Minis。先保持飞行模式开启，待 siboot 建立本机隧道后，再按提示恢复联网。'],
-      notes: ['自动重试仍未找到配对服务。VPN 已连接不代表配对服务已开启；siboot 无法代你切换飞行模式。',
-        '也可连接 Wi-Fi 或另一台手机的热点。本机连接验证通过后会自动继续。'],
+      steps: ['开启飞行模式，关闭 Wi-Fi，连接 LocalDevVPN。', '返回 Open Minis，等提示后关闭飞行模式。'],
+      notes: ['连接成功后自动继续。'],
     });
     await emit(page, { t: 'status', text: '连接尚未恢复，请按下方提示操作' });
     assert.equal(await page.locator('.guide').count(), 1);
