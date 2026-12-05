@@ -1,6 +1,6 @@
 [package]
 name = "siboot"
-version = "0.22.1-triple.9"
+version = "0.22.1-triple.10"
 edition = "2021"
 description = "PC-free bootstrap that pairs and installs SideInstaller onto the iPhone it runs on, from Open Minis's Linux shell"
 license = "MIT"
@@ -70,6 +70,7 @@ reqwest = { version = "0.13", features = ["json", "gzip"] }
 # (see main.rs). Same versions as rust-core.
 rootcause = "0.12"
 sha2 = "0.11"
+zip = { version = "8.3", default-features = false, features = ["deflate"] }
 hex = "0.4"
 # No-echo password read from the terminal, for plain output.
 rpassword = "7"

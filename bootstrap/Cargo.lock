@@ -2812,7 +2812,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "siboot"
-version = "0.22.1-triple.9"
+version = "0.22.1-triple.10"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -2840,6 +2840,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "x509-cert 0.3.0",
+ "zip",
 ]
 
 [[package]]

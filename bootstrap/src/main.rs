@@ -482,7 +482,7 @@ where
 async fn pipeline(args: &Args) -> Result<()> {
     std::fs::create_dir_all(&args.home)
         .map_err(|e| Fail::new(format!("Couldn't create {}.", args.home.display()), e.to_string()))?;
-    shortcuts::initialize(&args.home).await?;
+    shortcuts::initialize(&args.home, args.ipa.as_deref()).await?;
 
     let devmode = args.command == Command::DeveloperMode;
     match args.command {

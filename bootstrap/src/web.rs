@@ -59,14 +59,14 @@ const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 static SERVER: OnceLock<Server> = OnceLock::new();
 static NETWORK_CALLBACK: OnceLock<fn(&str, &str) -> bool> = OnceLock::new();
-static HELPER_INSTALL: OnceLock<fn(&str) -> bool> = OnceLock::new();
+static HELPER_EXPORT: OnceLock<fn(&str) -> Option<Vec<u8>>> = OnceLock::new();
 
 pub fn on_network_callback(callback: fn(&str, &str) -> bool) {
     let _ = NETWORK_CALLBACK.set(callback);
 }
 
-pub fn on_helper_install(callback: fn(&str) -> bool) {
-    let _ = HELPER_INSTALL.set(callback);
+pub fn on_helper_export(callback: fn(&str) -> Option<Vec<u8>>) {
+    let _ = HELPER_EXPORT.set(callback);
 }
 
 /// Serves the page for this run, from now on; its address.
@@ -362,8 +362,19 @@ impl Server {
 
     /// One of `options`, by index. None when the page backs out.
     pub fn choose(&self, title: &str, options: &[String], can_go_back: bool) -> Option<usize> {
+        self.choose_options(json!({"kind": "choose", "question": title, "options": options,
+            "canGoBack": can_go_back}), options.len())
+    }
+
+    /// One option shares a preloaded local file before submitting its answer.
+    pub fn choose_with_file(&self, title: &str, options: &[String], index: usize, url: &str, filename: &str) -> Option<usize> {
+        self.choose_options(json!({"kind": "choose", "question": title, "options": options,
+            "canGoBack": false, "file": {"index": index, "url": url, "filename": filename}}), options.len())
+    }
+
+    fn choose_options(&self, question: Value, count: usize) -> Option<usize> {
         loop {
-            let answer = self.ask(json!({"kind": "choose", "question": title, "options": options, "canGoBack": can_go_back}));
+            let answer = self.ask(question.clone());
             if cancelled(&answer) {
                 return None;
             }
@@ -371,7 +382,7 @@ impl Server {
                 .as_u64()
                 .and_then(|i| usize::try_from(i).ok())
             {
-                if i < options.len() {
+                if i < count {
                     return Some(i);
                 }
             }
@@ -622,17 +633,16 @@ fn handle(shared: &Shared, stream: TcpStream) -> io::Result<()> {
             respond(&stream, 303, &[("Location", "minis://")], b"")
         }
         ("POST", "/answer") => answer(shared, &stream, &request),
-        ("POST", "/open-helper") => {
-            let body = match posted_json(shared, &request) {
-                Ok(body) => body,
-                Err(status) => return refuse(&stream, status),
-            };
-            let opened = body.get("id").and_then(Value::as_str)
-                .is_some_and(|id| HELPER_INSTALL.get().is_some_and(|open| open(id)));
-            respond(&stream, if opened { 204 } else { 409 }, &[], b"")
+        ("GET", path) if path.starts_with("/helper/") => {
+            let token = path.strip_prefix("/helper/").and_then(|rest| rest.strip_suffix("/NetworkAssistant.shortcut"));
+            let data = token.and_then(|token| HELPER_EXPORT.get().and_then(|export| export(token)));
+            let Some(data) = data else { return refuse(&stream, 404); };
+            respond(&stream, 200, &[("Content-Type", "application/octet-stream"),
+                ("Content-Disposition", "attachment; filename=NetworkAssistant.shortcut"),
+                ("X-Content-Type-Options", "nosniff")], &data)
         }
         ("POST", "/stop") => stop(shared, &stream, &request),
-        (_, "" | "/" | "/events" | "/answer" | "/open-helper" | "/stop") => refuse(&stream, 405),
+        (_, "" | "/" | "/events" | "/answer" | "/stop") => refuse(&stream, 405),
         _ => refuse(&stream, 404),
     }
 }

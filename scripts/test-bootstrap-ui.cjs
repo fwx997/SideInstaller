@@ -31,6 +31,16 @@ async function checkPage(browser, name, viewport) {
   const errors = [], actions = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
+    window.helperShares = [];
+    window.shareMode = 'ok';
+    Object.defineProperty(navigator, 'canShare', { value: value => window.shareMode !== 'unsupported' && value.files?.length === 1 });
+    Object.defineProperty(navigator, 'share', { value: value => {
+      if (!navigator.userActivation.isActive) throw new Error('File share requires the original click');
+      if (window.shareMode === 'cancel') return Promise.reject(new DOMException('Cancelled', 'AbortError'));
+      if (window.shareMode === 'fail') return Promise.reject(new Error('Share rejected'));
+      const file = value.files[0];
+      return file.text().then(data => window.helperShares.push({ name: file.name, data }));
+    } });
     window.EventSource = class {
       constructor(url) { this.url = url; this.closed = false; window.fixtureStream = this; }
       addEventListener() {}
@@ -39,7 +49,11 @@ async function checkPage(browser, name, viewport) {
   });
   await page.route('https://siboot.test/**', async route => {
     const request = route.request(), url = new URL(request.url());
-    if (url.pathname.endsWith('/answer') || url.pathname.endsWith('/stop') || url.pathname.endsWith('/open-helper')) {
+    if (url.pathname.endsWith('/NetworkAssistant.shortcut')) {
+      actions.push({ path: url.pathname, method: request.method() });
+      return route.fulfill({ contentType: 'application/octet-stream', body: 'AEA1signed-shortcut-fixture' });
+    }
+    if (url.pathname.endsWith('/answer') || url.pathname.endsWith('/stop')) {
       actions.push({ path: url.pathname, fields: request.postDataJSON() });
       return route.fulfill({ contentType: 'application/json', body: '{}' });
     }
@@ -49,7 +63,7 @@ async function checkPage(browser, name, viewport) {
     await page.goto('https://siboot.test/run/');
     assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
     await page.getByRole('heading', { name: '正在连接 siboot…' }).waitFor();
-    await emit(page, { t: 'header', version: '0.22.1-triple.9', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
+    await emit(page, { t: 'header', version: '0.22.1-triple.10', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
     await emit(page, { t: 'plan', steps: ['检查网络与安装包', '配对这台设备', '连接设备', '签名', '安装'] });
     await emit(page, { t: 'step', n: 1, title: '正在下载完整更新包' });
     await emit(page, { t: 'progress', label: '下载', bytes: true, done: 10 * 1048576, total: 20 * 1048576 });
@@ -120,9 +134,33 @@ async function checkPage(browser, name, viewport) {
     assert.equal(await page.locator('.guide').count(), 0);
     assert.equal(await page.getByRole('button', { name: '尝试蜂窝数据模式', exact: true }).count(), 0);
     assert(!/下面的步骤|下方提示/.test(await page.locator('body').textContent()));
+    const localFile = { index: 1, url: 'helper/install-1/NetworkAssistant.shortcut', filename: '三合一网络助手.shortcut' };
+    await emit(page, {
+      t: 'ask', id: 100, kind: 'choose', question: '三合一网络助手',
+      options: ['打开快捷指令', '安装快捷指令', '手动连接'], file: localFile,
+    });
+    const install = page.getByRole('button', { name: '安装快捷指令', exact: true });
+    await page.waitForFunction(() => [...document.querySelectorAll('#ask button')].some(b => b.textContent === '安装快捷指令' && !b.disabled));
+    const prefetched = actions.filter(action => action.path.endsWith('/NetworkAssistant.shortcut')).length;
+    const previousAnswers = actions.filter(action => action.path.endsWith('/answer')).length;
+    await page.evaluate(() => window.shareMode = 'cancel');
+    await install.click();
+    await page.getByText('已取消分享，可重试或选择手动连接。', { exact: true }).waitFor();
+    assert.equal(actions.filter(action => action.path.endsWith('/answer')).length, previousAnswers);
+    await page.evaluate(() => window.shareMode = 'fail');
+    await install.click();
+    await page.getByText('分享失败，请重试或选择手动连接。', { exact: true }).waitFor();
+    assert.equal(actions.filter(action => action.path.endsWith('/answer')).length, previousAnswers);
+    await page.evaluate(() => window.shareMode = 'ok');
+    await answer(page, () => install.click(), { id: 100, index: 1 });
+    assert.equal(actions.filter(action => action.path.endsWith('/NetworkAssistant.shortcut')).length, prefetched,
+      'The install click must share the already loaded file without another request');
+    assert.deepEqual(await page.evaluate(() => window.helperShares[0]),
+      { name: '三合一网络助手.shortcut', data: 'AEA1signed-shortcut-fixture' });
+    assert.equal(await page.getByRole('button', { name: '导出快捷指令', exact: true }).count(), 0);
     await emit(page, {
       t: 'ask', id: 10, kind: 'choose', question: '三合一网络助手',
-      options: ['打开快捷指令', '安装快捷指令', '手动连接'],
+      options: ['打开快捷指令', '安装快捷指令', '手动连接'], file: localFile,
     });
     await page.getByRole('button', { name: '安装快捷指令', exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: '返回', exact: true }).count(), 0);
@@ -139,23 +177,22 @@ async function checkPage(browser, name, viewport) {
     assert.equal(await page.getByRole('link', { name: '打开网络助手' }).count(), 0);
     await emit(page, {
       t: 'ask', id: 11, kind: 'choose', question: '未收到网络助手响应',
-      options: ['安装快捷指令', '重新检测', '手动连接'],
+      options: ['安装快捷指令', '重新检测', '手动连接'], file: { ...localFile, index: 0 },
     });
     assert.equal(await page.locator('.guide').count(), 0);
     await page.screenshot({ path: path.join(output, 'siboot-' + name + '-helper-choice.png'), fullPage: true });
     await answer(page, () => page.getByRole('button', { name: '安装快捷指令', exact: true }).click(), { id: 11, index: 0 });
-    await emit(page, { t: 'handoff', id: 'install-1', label: '打开助手下载', external: true });
-    const openRequest = page.waitForRequest(value => value.url().endsWith('/open-helper'));
-    await page.getByRole('button', { name: '打开助手下载', exact: true }).click();
-    assert.deepEqual((await openRequest).postDataJSON(), { id: 'install-1' });
+    await page.waitForFunction(() => window.helperShares.length === 2);
+    assert.deepEqual(await page.evaluate(() => window.helperShares[1]),
+      { name: '三合一网络助手.shortcut', data: 'AEA1signed-shortcut-fixture' });
     await emit(page, {
       t: 'ask', id: 12, kind: 'ready', question: '添加网络助手',
-      steps: ['打开下载的快捷指令，点“添加”，然后返回 Open Minis。'], notes: [], button: '已添加，继续',
+      steps: ['在分享面板中用“快捷指令”打开，或保存到“文件”后打开。', '点“添加”或替换同名指令，然后返回 Open Minis。'],
+      notes: [], button: '已添加，继续',
     });
     await page.screenshot({ path: path.join(output, 'siboot-' + name + '-helper-add.png'), fullPage: true });
     await answer(page, () => page.getByRole('button', { name: '已添加，继续', exact: true }).click(), { id: 12, go: true });
-    await emit(page, { t: 'handoff_end', id: 'install-1' });
-    assert.equal(await page.getByRole('button', { name: '打开助手下载' }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '导出快捷指令' }).count(), 0);
     await emit(page, { t: 'status', text: '正在检测网络助手' });
     await emit(page, { t: 'ok', text: '网络助手已就绪' });
     assert.equal(await page.locator('.guide').count(), 0);
@@ -167,9 +204,20 @@ async function checkPage(browser, name, viewport) {
     await answer(page, () => page.getByRole('button', { name: '重新检测', exact: true }).click(), { id: 13, index: 1 });
     await emit(page, {
       t: 'ask', id: 14, kind: 'choose', question: '未收到网络助手响应',
-      options: ['安装快捷指令', '重新检测', '手动连接'],
+      options: ['安装快捷指令', '重新检测', '手动连接'], file: { ...localFile, index: 0, url: '' },
     });
+    assert.equal(await install.isDisabled(), true);
+    await page.getByText('安装包内的网络助手不可用，请重新准备完整安装包或选择手动连接。', { exact: true }).waitFor();
     await answer(page, () => page.getByRole('button', { name: '手动连接', exact: true }).click(), { id: 14, index: 2 });
+    await page.evaluate(() => window.shareMode = 'unsupported');
+    await emit(page, {
+      t: 'ask', id: 15, kind: 'choose', question: '三合一网络助手',
+      options: ['打开快捷指令', '安装快捷指令', '手动连接'], file: localFile,
+    });
+    await page.getByText('当前 Open Minis 不支持文件分享，请选择手动连接。', { exact: true }).waitFor();
+    assert.equal(await install.isDisabled(), true);
+    await answer(page, () => page.getByRole('button', { name: '手动连接', exact: true }).click(), { id: 15, index: 2 });
+    await page.evaluate(() => window.shareMode = 'ok');
     await emit(page, {
       t: 'guide', title: '恢复本机配对连接',
       steps: ['开启飞行模式，关闭 Wi-Fi，连接 LocalDevVPN。', '返回 Open Minis，等提示后关闭飞行模式。'],

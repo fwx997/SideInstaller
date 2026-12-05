@@ -3,6 +3,7 @@
 use super::*;
 use std::process::{Command, Stdio};
 use std::time::Instant;
+use std::io::Write;
 
 const CHILD: &str = "SIBOOT_HELPER_TEST_CHILD";
 const TEST: &str = "shortcuts::integration_tests::helper_install_prepare_restore_round_trip";
@@ -46,6 +47,11 @@ async fn round_trip(mode: &str) {
     std::fs::write(home.join("mode"), mode).unwrap();
     std::fs::write(home.join("pairing"), "saved pairing fixture").unwrap();
     std::fs::write(home.join("certificate.p12"), "saved certificate fixture").unwrap();
+    let ipa = home.join("fixture.ipa");
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(&ipa).unwrap());
+    archive.start_file(HELPER_MEMBER, zip::write::SimpleFileOptions::default()).unwrap();
+    archive.write_all(b"AEA1signed-shortcut-fixture").unwrap();
+    archive.finish().unwrap();
     if mode == "native-launch-refused" { std::fs::write(home.join("installed"), "yes").unwrap(); }
     std::env::set_var("SIBOOT_MINIS_BIN", &bin);
     let url = web::start().unwrap();
@@ -53,7 +59,7 @@ async fn round_trip(mode: &str) {
     ui::step(1, "连接设备");
     let _driver = PageDriver(Command::new("python3").arg("-c").arg(include_str!("../tests/network_helper_page.py"))
         .args([url.as_str(), home.to_str().unwrap()]).stdin(Stdio::null()).spawn().unwrap());
-    initialize(home).await.unwrap();
+    initialize(home, ipa.to_str()).await.unwrap();
 
     // The service starts only after the helper has actually prepared the radio.
     let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -86,5 +92,8 @@ async fn round_trip(mode: &str) {
     assert_eq!(std::fs::read_to_string(home.join("certificate.p12")).unwrap(), "saved certificate fixture");
     assert!(REQUEST.lock().unwrap().is_none());
     assert!(INSTALL_HANDOFF.lock().unwrap().is_none());
-    assert!(!open_installation(&Uuid::new_v4().to_string()));
+    assert!(export_installation(&Uuid::new_v4().to_string()).is_none());
+    assert!(HELPER_BYTES.lock().unwrap().is_none());
+    let expired = std::fs::read_to_string(home.join("export-url")).unwrap();
+    assert_eq!(reqwest::get(expired).await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
 }

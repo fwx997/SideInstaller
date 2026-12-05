@@ -397,13 +397,9 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     handoffEnd();
     handoffEl = make("div", "actions");
     handoffEl.dataset.id = e.id;
-    if (e.external) {
-      handoffEl.append(button(e.label, "secondary", "button", (event) => openHelper(e.id, event.currentTarget)));
-    } else {
-      const link = make("a", "button secondary", e.label);
-      link.href = e.url;
-      handoffEl.append(link);
-    }
+    const link = make("a", "button secondary", e.label);
+    link.href = e.url;
+    handoffEl.append(link);
     const s = steps[active];
     if (s) s.items.after(handoffEl);
     else afterEl.after(handoffEl);
@@ -415,15 +411,46 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     handoffEl = null;
   }
 
-  async function openHelper(id, control) {
+  async function prepareFileChoice(e, control, notice) {
     control.disabled = true;
+    control.dataset.unavailable = "true";
+    if (!e.file.url) {
+      notice.textContent = "安装包内的网络助手不可用，请重新准备完整安装包或选择手动连接。";
+      return;
+    }
     try {
-      const response = await fetch("open-helper", { method: "POST",
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+      const url = new URL(e.file.url, location.href);
+      if (url.origin !== location.origin) throw new Error("invalid local helper");
+      const response = await fetch(url, { cache: "no-store" });
       if (!response.ok) throw new Error(String(response.status));
-    } catch (_) {
-      control.textContent = "未能打开，点此重试";
-    } finally { control.disabled = false; }
+      const file = new File([await response.arrayBuffer()], e.file.filename, { type: "application/octet-stream" });
+      if (asking !== e) return;
+      if (!navigator.share || !navigator.canShare || !navigator.canShare({ files: [file] })) {
+        notice.textContent = "当前 Open Minis 不支持文件分享，请选择手动连接。";
+        return;
+      }
+      notice.textContent = "安装时将打开系统分享面板，可用“快捷指令”打开或保存到“文件”。";
+      control.dataset.unavailable = "false";
+      control.disabled = false;
+      control.onclick = () => shareFileChoice(e, file, notice);
+    } catch (_) { notice.textContent = "无法读取本地快捷指令，请重新打开安装器或选择手动连接。"; }
+  }
+
+  async function shareFileChoice(e, file, notice) {
+    if (asking !== e || askEl.getAttribute("aria-busy") === "true") return;
+    busy(true);
+    try {
+      // Must be called in the original click, before any asynchronous work.
+      await navigator.share({ files: [file] });
+      if (asking !== e) return;
+      busy(false);
+      send({ index: e.file.index });
+    } catch (error) {
+      if (asking !== e) return;
+      busy(false);
+      notice.textContent = error.name === "AbortError" ? "已取消分享，可重试或选择手动连接。"
+        : "分享失败，请重试或选择手动连接。";
+    }
   }
 
   // ---------------------------------------------------------- how it ended
@@ -486,6 +513,19 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     b.type = type;
     if (onClick) b.addEventListener("click", onClick);
     return b;
+  }
+
+  function choice(e, option, index) {
+    const li = make("li");
+    const control = button(option, "choice", "button");
+    li.append(control);
+    if (e.file && e.file.index === index) {
+      const notice = make("p", "ready-note", "正在准备本地快捷指令…");
+      notice.setAttribute("role", "status");
+      li.append(notice);
+      prepareFileChoice(e, control, notice);
+    } else control.onclick = () => send({ index });
+    return li;
   }
 
   // The question goes under the running step, or under the outcome.
@@ -585,11 +625,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
       actions.append(button("否", e.default ? "secondary" : "primary", "button", () => send({ yes: false })));
     } else if (e.kind === "choose") {
       const list = make("ol", "choices");
-      e.options.forEach((option, i) => {
-        const li = make("li");
-        li.append(button(option, "choice", "button", () => send({ index: i })));
-        list.append(li);
-      });
+      e.options.forEach((option, i) => list.append(choice(e, option, i)));
       askEl.append(list);
       if (e.canGoBack) actions.append(button("返回", "quiet", "button", () => send({ cancel: true })));
     }
@@ -611,7 +647,9 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
   function busy(on) {
     if (on) askEl.setAttribute("aria-busy", "true");
     else askEl.removeAttribute("aria-busy");
-    for (const control of askEl.querySelectorAll("button, input")) control.disabled = on;
+    for (const control of askEl.querySelectorAll("button, input")) {
+      control.disabled = on || control.dataset.unavailable === "true";
+    }
   }
 
   async function send(fields) {

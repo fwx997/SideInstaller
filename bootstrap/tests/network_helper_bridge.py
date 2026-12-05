@@ -14,9 +14,7 @@ is_button = os.environ.get("SIBOOT_HELPER_BUTTON") == "1"
 opened = mode != "native-launch-refused" or is_button
 if opened:
     if url.scheme == "https":
-        assert url.hostname == "fwxx.fun" and url.path.endswith(".shortcut")
-        (home / "installed").write_text("yes")
-        operation = "install"
+        raise AssertionError("Helper installation must never request an external download")
     else:
         query = parse_qs(url.query)
         assert url.scheme == "shortcuts" and query["name"] == ["三合一网络助手"]

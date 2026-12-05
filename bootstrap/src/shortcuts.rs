@@ -2,6 +2,7 @@
 //! The helper returns Minis to the foreground before delivering its receipt.
 use std::path::{Path, PathBuf};
 use std::future::Future;
+use std::io::Read;
 use std::sync::{atomic::{AtomicBool, Ordering}, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -14,13 +15,16 @@ use crate::{bridge::Bridge, fail::{Fail, Result}, ui, web};
 
 const NAME: &str = "三合一网络助手";
 const PROTOCOL: &str = "lc-network-v1";
-const INSTALL_URL: &str = "https://fwxx.fun/siboot/b328eb446a58557159258d00/%E4%B8%89%E5%90%88%E4%B8%80%E7%BD%91%E7%BB%9C%E5%8A%A9%E6%89%8B.shortcut";
+const HELPER_MEMBER: &str = "Payload/LiveContainer.app/Recovery/三合一网络助手.shortcut";
+const HELPER_LIMIT: u64 = 128 * 1024;
 const WAIT: Duration = Duration::from_secs(60);
 const CHECK_WAIT: Duration = Duration::from_secs(15);
 static VERIFIED: AtomicBool = AtomicBool::new(false);
 static PENDING_FILE: OnceLock<PathBuf> = OnceLock::new();
 static REQUEST: Mutex<Option<Request>> = Mutex::new(None);
 static INSTALL_HANDOFF: Mutex<Option<Uuid>> = Mutex::new(None);
+static SOURCE_IPA: OnceLock<PathBuf> = OnceLock::new();
+static HELPER_BYTES: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Outcome { Verified, Missing, Cancelled, Failed, Incompatible, Unknown, Rejected }
@@ -85,29 +89,53 @@ impl Handoff {
         web::send(json!({"t": "handoff", "id": id.to_string(), "label": label, "url": url}));
         Self(id)
     }
-
-    fn installation() -> Self {
-        let id = Uuid::new_v4();
-        *INSTALL_HANDOFF.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
-        web::send(json!({"t": "handoff", "id": id.to_string(), "label": "打开助手下载", "external": true}));
-        Self(id)
-    }
 }
 impl Drop for Handoff {
+    fn drop(&mut self) { web::send(json!({"t": "handoff_end", "id": self.0.to_string()})); }
+}
+
+/// Keep the local export available for these setup choices only.
+struct Installation(Uuid);
+impl Installation {
+    fn prepare() -> std::io::Result<Self> {
+        let ipa = SOURCE_IPA.get().ok_or_else(|| std::io::Error::other("local IPA unavailable"))?;
+        let bytes = bundled_helper(ipa)?;
+        let id = Uuid::new_v4();
+        let mut install = INSTALL_HANDOFF.lock().unwrap_or_else(|e| e.into_inner());
+        *HELPER_BYTES.lock().unwrap_or_else(|e| e.into_inner()) = Some(bytes);
+        *install = Some(id);
+        Ok(Self(id))
+    }
+
+    fn url(&self) -> String { format!("helper/{}/NetworkAssistant.shortcut", self.0) }
+}
+impl Drop for Installation {
     fn drop(&mut self) {
         let mut install = INSTALL_HANDOFF.lock().unwrap_or_else(|e| e.into_inner());
-        if *install == Some(self.0) { *install = None; }
-        web::send(json!({"t": "handoff_end", "id": self.0.to_string()}));
+        if *install == Some(self.0) {
+            *install = None;
+            *HELPER_BYTES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
     }
 }
 
-/// Download outside the embedded WebView, which has no file-download handler.
-/// Only the current installation prompt can open the fixed signed helper URL.
-pub fn open_installation(token: &str) -> bool {
-    let active = *INSTALL_HANDOFF.lock().unwrap_or_else(|e| e.into_inner());
-    if active.is_none() || Uuid::parse_str(token).ok() != active { return false; }
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false; };
-    runtime.block_on(open_helper(&Bridge::from_env(), INSTALL_URL))
+/// Only the active install prompt may export the helper bundled in this IPA.
+pub fn export_installation(token: &str) -> Option<Vec<u8>> {
+    let active = INSTALL_HANDOFF.lock().unwrap_or_else(|e| e.into_inner());
+    if active.is_none() || Uuid::parse_str(token).ok() != *active { return None; }
+    HELPER_BYTES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn bundled_helper(ipa: &Path) -> std::io::Result<Vec<u8>> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(ipa)?)?;
+    let mut member = archive.by_name(HELPER_MEMBER)?;
+    if member.size() > HELPER_LIMIT { return Err(std::io::Error::other("helper is too large")); }
+    let mut data = Vec::new();
+    (&mut member).take(HELPER_LIMIT + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > HELPER_LIMIT || !data.starts_with(b"AEA1") {
+        return Err(std::io::Error::other("invalid signed helper"));
+    }
+    Ok(data)
 }
 
 fn launch_url(base: &str, operation: &str, token: Uuid) -> Url {
@@ -162,9 +190,10 @@ async fn open_helper(bridge: &Bridge, url: &str) -> bool {
     }
 }
 
-pub async fn initialize(home: &Path) -> Result<()> {
+pub async fn initialize(home: &Path, ipa: Option<&str>) -> Result<()> {
     web::on_network_callback(receive);
-    web::on_helper_install(open_installation);
+    web::on_helper_export(export_installation);
+    if let Some(ipa) = ipa { let _ = SOURCE_IPA.set(PathBuf::from(ipa)); }
     ui::on_stop_cleanup(finish_on_stop);
     let _ = PENDING_FILE.set(home.join("network-assistant-pending-v1"));
     if has_pending() { restore().await?; }
@@ -179,7 +208,12 @@ fn clear_pending() {
 
 async fn ensure_ready() -> Result<bool> {
     if VERIFIED.load(Ordering::Relaxed) { return Ok(true); }
-    let ready = ensure_ready_with(initial_choice(), check_helper, add_helper, setup_choice).await?;
+    let installation = Installation::prepare().map_err(|error| {
+        ui::detail(&format!("local network helper unavailable: {error}"));
+    }).ok();
+    let url = installation.as_ref().map(Installation::url).unwrap_or_default();
+    let ready = ensure_ready_with(initial_choice(&url), check_helper, add_helper,
+        |result| setup_choice(result, &url)).await?;
     VERIFIED.store(ready, Ordering::Relaxed);
     if ready { ui::ok("网络助手已就绪"); }
     Ok(ready)
@@ -195,9 +229,9 @@ async fn check_helper() -> Outcome {
 #[derive(Clone, Copy)]
 enum SetupAction { Add, Retry, Manual, Cancel }
 
-fn initial_choice() -> SetupAction {
+fn initial_choice(url: &str) -> SetupAction {
     let options = ["打开快捷指令", "安装快捷指令", "手动连接"].map(str::to_owned);
-    match ui::choose(NAME, &options) {
+    match ui::choose_with_file(NAME, &options, 1, url, "三合一网络助手.shortcut") {
         Some(0) => SetupAction::Retry,
         Some(1) => SetupAction::Add,
         Some(2) => SetupAction::Manual,
@@ -205,7 +239,7 @@ fn initial_choice() -> SetupAction {
     }
 }
 
-fn setup_choice(result: Outcome) -> SetupAction {
+fn setup_choice(result: Outcome, url: &str) -> SetupAction {
     let title = match result {
         Outcome::Missing => "仍未找到网络助手",
         Outcome::Incompatible => "网络助手需要更新",
@@ -213,7 +247,7 @@ fn setup_choice(result: Outcome) -> SetupAction {
         _ => "未收到网络助手响应",
     };
     let options = ["安装快捷指令", "重新检测", "手动连接"].map(str::to_owned);
-    match ui::choose(title, &options) {
+    match ui::choose_with_file(title, &options, 0, url, "三合一网络助手.shortcut") {
         Some(0) => SetupAction::Add,
         Some(1) => SetupAction::Retry,
         Some(2) => SetupAction::Manual,
@@ -230,12 +264,10 @@ where
     A: FnMut() -> AF,
     AF: Future<Output = bool>,
 {
-    let mut offered = false;
     let mut action = initial;
     loop {
         match action {
             SetupAction::Add => {
-                offered = true;
                 if !add().await { return Err(Fail::by_user("已取消添加网络助手。")); }
             }
             SetupAction::Retry => {}
@@ -245,15 +277,14 @@ where
         let result = check().await;
         if result == Outcome::Verified { return Ok(true); }
         if result == Outcome::Cancelled { return Err(Fail::by_user("已取消网络助手检测。")); }
-        action = if result == Outcome::Missing && !offered { SetupAction::Add } else { choose(result) };
+        action = choose(result);
     }
 }
 
 async fn add_helper() -> bool {
-    ui::status("正在打开网络助手添加页面");
-    let _handoff = Handoff::installation();
-    open_helper(&Bridge::from_env(), INSTALL_URL).await;
-    ui::get_ready("添加网络助手", &["打开下载的快捷指令，点“添加”，然后返回 Open Minis。"], &[], "已添加，继续")
+    ui::status("请添加网络助手");
+    ui::get_ready("添加网络助手", &["在分享面板中用“快捷指令”打开，或保存到“文件”后打开。",
+                  "点“添加”或替换同名指令，然后返回 Open Minis。"], &[], "已添加，继续")
 }
 
 /// Returns false only when the user can safely follow the existing manual path.
@@ -318,6 +349,27 @@ mod tests {
 
     fn request() -> Request {
         Request { token: Uuid::new_v4(), operation: "check".into(), outcome: None }
+    }
+
+    fn helper_fixture(member: &str, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("siboot-helper-{}.ipa", Uuid::new_v4()));
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&path)?);
+        archive.start_file(member, zip::write::SimpleFileOptions::default())?;
+        archive.write_all(bytes)?;
+        archive.finish()?;
+        let result = bundled_helper(&path);
+        std::fs::remove_file(path)?;
+        result
+    }
+
+    #[test]
+    fn local_export_accepts_only_the_bounded_signed_helper_member() {
+        let signed = b"AEA1signed-shortcut-fixture";
+        assert_eq!(helper_fixture(HELPER_MEMBER, signed).unwrap(), signed);
+        assert!(helper_fixture("Payload/Other.app/Recovery/helper.shortcut", signed).is_err());
+        assert!(helper_fixture(HELPER_MEMBER, b"bplist00unsigned").is_err());
+        assert!(helper_fixture(HELPER_MEMBER, &vec![b'A'; HELPER_LIMIT as usize + 1]).is_err());
     }
 
     #[test]
@@ -397,12 +449,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_helper_opens_installation_then_verifies_before_continuing() {
+    async fn missing_helper_requires_an_install_click_then_verifies_before_continuing() {
         let mut outcomes = [Outcome::Missing, Outcome::Verified].into_iter();
         let mut additions = 0;
         let ready = ensure_ready_with(SetupAction::Retry, || std::future::ready(outcomes.next().unwrap()),
             || { additions += 1; std::future::ready(true) },
-            |_| panic!("a confirmed missing helper must open installation directly")).await.unwrap();
+            |seen| { assert_eq!(seen, Outcome::Missing); SetupAction::Add }).await.unwrap();
         assert!(ready);
         assert_eq!(additions, 1);
         assert!(outcomes.next().is_none());
@@ -433,7 +485,7 @@ mod tests {
     #[tokio::test]
     async fn unsuccessful_addition_does_not_loop_or_report_success() {
         let mut additions = 0;
-        let stopped = ensure_ready_with(SetupAction::Retry, || std::future::ready(Outcome::Missing),
+        let stopped = ensure_ready_with(SetupAction::Add, || std::future::ready(Outcome::Missing),
             || { additions += 1; std::future::ready(true) },
             |_| SetupAction::Cancel).await.unwrap_err();
         assert!(stopped.by_user);
@@ -450,8 +502,8 @@ mod tests {
             || async { panic!("cancel must not install") },
             |_| panic!("cancel must not open another prompt")).await.unwrap_err();
         assert!(cancelled.by_user);
-        let cancelled_add = ensure_ready_with(SetupAction::Retry, || std::future::ready(Outcome::Missing),
-            || std::future::ready(false), |_| panic!("must open installation")).await.unwrap_err();
+        let cancelled_add = ensure_ready_with(SetupAction::Add, || async { panic!("cancel must not check") },
+            || std::future::ready(false), |_| panic!("cancel must not ask again")).await.unwrap_err();
         assert!(cancelled_add.by_user);
     }
 
