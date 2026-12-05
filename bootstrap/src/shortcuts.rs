@@ -164,6 +164,7 @@ async fn open_helper(bridge: &Bridge, url: &str) -> bool {
 
 pub async fn initialize(home: &Path) -> Result<()> {
     web::on_network_callback(receive);
+    web::on_helper_install(open_installation);
     ui::on_stop_cleanup(finish_on_stop);
     let _ = PENDING_FILE.set(home.join("network-assistant-pending-v1"));
     if has_pending() { restore().await?; }

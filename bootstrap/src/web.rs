@@ -59,9 +59,14 @@ const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 static SERVER: OnceLock<Server> = OnceLock::new();
 static NETWORK_CALLBACK: OnceLock<fn(&str, &str) -> bool> = OnceLock::new();
+static HELPER_INSTALL: OnceLock<fn(&str) -> bool> = OnceLock::new();
 
 pub fn on_network_callback(callback: fn(&str, &str) -> bool) {
     let _ = NETWORK_CALLBACK.set(callback);
+}
+
+pub fn on_helper_install(callback: fn(&str) -> bool) {
+    let _ = HELPER_INSTALL.set(callback);
 }
 
 /// Serves the page for this run, from now on; its address.
@@ -622,7 +627,8 @@ fn handle(shared: &Shared, stream: TcpStream) -> io::Result<()> {
                 Ok(body) => body,
                 Err(status) => return refuse(&stream, status),
             };
-            let opened = body.get("id").and_then(Value::as_str).is_some_and(crate::shortcuts::open_installation);
+            let opened = body.get("id").and_then(Value::as_str)
+                .is_some_and(|id| HELPER_INSTALL.get().is_some_and(|open| open(id)));
             respond(&stream, if opened { 204 } else { 409 }, &[], b"")
         }
         ("POST", "/stop") => stop(shared, &stream, &request),
