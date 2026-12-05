@@ -253,7 +253,6 @@ async fn connect_pairing(addr: SocketAddr) -> Result<TcpStream> {
         Ok(s) => Ok(s),
         Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::TimedOut) => {
             ui::detail(&format!("{addr} stopped answering: {e}"));
-            mobile::enable();
             let mut device = crate::preflight::Device::new(addr);
             let at = match device.look_for_recovery(true).await? {
                 Some(at) => Some(at),
@@ -287,7 +286,7 @@ fn unreached(addr: SocketAddr, e: &std::io::Error) -> Fail {
             ..Fail::new(
                 format!(
                     "This iPhone refused the connection at {addr}. Check LocalDevVPN and \
-                     Developer Mode, then try again. Cellular data is supported and the pairing file is kept."
+                     Developer Mode, then try again. The pairing file is kept."
                 ),
                 e.to_string(),
             )

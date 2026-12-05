@@ -20,6 +20,7 @@ const HELPER_LIMIT: u64 = 128 * 1024;
 const WAIT: Duration = Duration::from_secs(60);
 const CHECK_WAIT: Duration = Duration::from_secs(15);
 static VERIFIED: AtomicBool = AtomicBool::new(false);
+static CHANGED_THIS_RUN: AtomicBool = AtomicBool::new(false);
 static PENDING_FILE: OnceLock<PathBuf> = OnceLock::new();
 static REQUEST: Mutex<Option<Request>> = Mutex::new(None);
 static INSTALL_HANDOFF: Mutex<Option<Uuid>> = Mutex::new(None);
@@ -205,7 +206,6 @@ pub async fn initialize(home: &Path, ipa: Option<&str>) -> Result<()> {
     if let Some(ipa) = ipa { let _ = SOURCE_IPA.set(PathBuf::from(ipa)); }
     ui::on_stop_cleanup(finish_on_stop);
     let _ = PENDING_FILE.set(home.join("network-assistant-pending-v1"));
-    if has_pending() { restore().await?; }
     Ok(())
 }
 
@@ -213,6 +213,8 @@ fn has_pending() -> bool { PENDING_FILE.get().is_some_and(|path| path.exists()) 
 
 fn clear_pending() {
     if let Some(path) = PENDING_FILE.get() { let _ = std::fs::remove_file(path); }
+    CHANGED_THIS_RUN.store(false, Ordering::Relaxed);
+    ui::clear_stop_note();
 }
 
 async fn ensure_ready() -> Result<bool> {
@@ -305,13 +307,17 @@ async fn add_helper() -> bool {
 
 /// Returns false only when the user can safely follow the existing manual path.
 pub async fn prepare() -> Result<bool> {
+    if crate::mobile::refresh_network().await != crate::bridge::InternetPath::Cellular { return Ok(false); }
     if web::page().is_none() || !ensure_ready().await? { return Ok(false); }
+    if crate::mobile::refresh_network().await != crate::bridge::InternetPath::Cellular { return Ok(false); }
     let Some(path) = PENDING_FILE.get() else { return Ok(false); };
     prepare_with(path, run("tunnel-prepare")).await
 }
 
 async fn prepare_with(path: &Path, action: impl Future<Output = Outcome>) -> Result<bool> {
     std::fs::write(path, "tunnel-restore\n").map_err(|error| Fail::new("无法保存网络恢复状态，未改变网络。", error.to_string()))?;
+    CHANGED_THIS_RUN.store(true, Ordering::Relaxed);
+    ui::stop_note(crate::mobile::RESTORE_NETWORK);
     ui::status("正在调用网络助手准备本机连接");
     match action.await {
         Outcome::Verified => Ok(true),
@@ -321,7 +327,11 @@ async fn prepare_with(path: &Path, action: impl Future<Output = Outcome>) -> Res
 }
 
 pub async fn restore() -> Result<()> {
-    if !has_pending() { return Ok(()); }
+    if !has_pending() || !CHANGED_THIS_RUN.load(Ordering::Relaxed) { return Ok(()); }
+    if matches!(crate::mobile::refresh_network().await, crate::bridge::InternetPath::Wifi | crate::bridge::InternetPath::Wired) {
+        CHANGED_THIS_RUN.store(false, Ordering::Relaxed);
+        return Ok(());
+    }
     ui::status("正在调用网络助手恢复联网");
     let result = run("tunnel-restore").await;
     if result == Outcome::Verified {
@@ -329,7 +339,7 @@ pub async fn restore() -> Result<()> {
         ui::ok("网络助手已执行恢复联网，正在检查实际连接");
         return Ok(());
     }
-    Err(Fail::new("尚未确认网络恢复完成。请关闭飞行模式并恢复原网络设置；已保留恢复记录，下次启动会重试。",
+    Err(Fail::new("尚未确认网络恢复完成。请关闭飞行模式并恢复原网络设置；恢复记录已保留。",
                   format!("network helper restoration: {result:?}")))
 }
 
@@ -339,12 +349,12 @@ pub async fn finish() {
 
 /// Stop also runs at UI prompts, outside the async pipeline. A bounded helper
 /// thread restores a radio change without nesting a Tokio runtime or clearing
-/// an unconfirmed pending record. A preparation still in flight is left for
-/// next launch so restoration cannot race that preparation and re-disable it.
+/// an unconfirmed pending record. A preparation still in flight requires
+/// manual restoration so cleanup cannot race it and re-disable the network.
 fn finish_on_stop() {
-    if !has_pending() { return; }
+    if !has_pending() || !CHANGED_THIS_RUN.load(Ordering::Relaxed) { return; }
     if REQUEST.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-        ui::warn("网络助手尚在执行，停止后请恢复网络；下次启动会检查未完成的恢复记录。");
+        ui::warn("网络助手尚在执行，停止后请恢复原网络设置。");
         return;
     }
     let worker = std::thread::spawn(|| {

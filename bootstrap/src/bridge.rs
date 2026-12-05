@@ -40,6 +40,31 @@ pub struct Bridge {
     dir: Option<PathBuf>,
 }
 
+/// The interface actually selected by a native internet connection. A VPN,
+/// peer-to-peer path or incomplete reply never counts as proof of cellular.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum InternetPath { Unknown = 0, Wifi = 1, Cellular = 2, Wired = 3 }
+
+fn internet_path(data: &Value) -> InternetPath {
+    if data["connected"] != true || data["path"]["uses_peer_to_peer"] == true {
+        return InternetPath::Unknown;
+    }
+    let Some(selected) = data["path"]["interface"].as_str() else { return InternetPath::Unknown; };
+    let Some(interfaces) = data["path"]["interfaces"].as_array() else { return InternetPath::Unknown; };
+    let mut matches = interfaces.iter().filter(|interface| interface["name"].as_str() == Some(selected));
+    let Some(interface) = matches.next() else { return InternetPath::Unknown; };
+    if matches.next().is_some() || interface["peer_to_peer"] != false { return InternetPath::Unknown; }
+    match interface["type"].as_str() {
+        Some("wifi") => InternetPath::Wifi,
+        Some("cellular") if !interfaces.iter().any(|other| {
+            other["peer_to_peer"] == false && matches!(other["type"].as_str(), Some("wifi" | "wired"))
+        }) => InternetPath::Cellular,
+        Some("wired") => InternetPath::Wired,
+        _ => InternetPath::Unknown,
+    }
+}
+
 #[derive(Debug)]
 pub enum BridgeError {
     /// The command isn't there: not Open Minis, or a build without it.
@@ -248,6 +273,16 @@ impl Bridge {
             .and_then(Value::as_bool)
             .map(|background| !background)
             .ok_or_else(|| BridgeError::Unreadable("minis-bonjour omitted app_in_background".into()))
+    }
+
+    /// Resolve opens and closes one native TCP connection, without opening an
+    /// app or changing any radio. Its reported path is the iPhone's, not iSH's.
+    pub async fn internet_path(&self) -> InternetPath {
+        let args = ["resolve", "--host", "gsa.apple.com", "--port", "443", "--timeout", "3"];
+        match tokio::time::timeout(Duration::from_secs(4), self.call("minis-bonjour", &args)).await {
+            Ok(Ok(data)) => internet_path(&data),
+            _ => InternetPath::Unknown,
+        }
     }
 
     /// Native Bonjour can find a moved pairing port without an emulated
@@ -472,6 +507,30 @@ pub fn parse_envelope(stdout: &[u8], stderr: &[u8]) -> Result<Value, BridgeError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internet_type_uses_the_selected_native_path_not_available_radios_or_cost() {
+        let mut data = serde_json::json!({"connected": true, "path": {"interface": "en0", "uses_peer_to_peer": false,
+            "is_expensive": true, "interfaces": [
+                {"name": "en0", "type": "wifi", "peer_to_peer": false},
+                {"name": "pdp_ip0", "type": "cellular", "peer_to_peer": false},
+                {"name": "en5", "type": "wired", "peer_to_peer": false},
+                {"name": "awdl0", "type": "wifi", "peer_to_peer": true},
+                {"name": "utun0", "type": "other", "peer_to_peer": false}]}});
+        assert_eq!(internet_path(&data), InternetPath::Wifi, "a metered hotspot is still Wi-Fi");
+        for (name, expected) in [("pdp_ip0", InternetPath::Unknown), ("en5", InternetPath::Wired),
+                                 ("awdl0", InternetPath::Unknown), ("utun0", InternetPath::Unknown)] {
+            data["path"]["interface"] = name.into();
+            assert_eq!(internet_path(&data), expected);
+        }
+        data["path"]["interface"] = "pdp_ip0".into();
+        data["connected"] = false.into();
+        assert_eq!(internet_path(&data), InternetPath::Unknown);
+        assert_eq!(internet_path(&serde_json::json!({"connected": true})), InternetPath::Unknown);
+        let cellular = serde_json::json!({"connected": true, "path": {"interface": "pdp_ip0",
+            "uses_peer_to_peer": false, "interfaces": [{"name": "pdp_ip0", "type": "cellular", "peer_to_peer": false}]}});
+        assert_eq!(internet_path(&cellular), InternetPath::Cellular);
+    }
 
     #[test]
     fn native_service_hints_require_a_connected_endpoint() {

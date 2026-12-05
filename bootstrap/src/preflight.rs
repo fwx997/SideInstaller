@@ -30,7 +30,7 @@ use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio::time::{timeout, Instant};
 
-use crate::bridge::{Bridge, BridgeError};
+use crate::bridge::{Bridge, BridgeError, InternetPath};
 use crate::download::{self, Ipa};
 use crate::fail::{chain, Fail, Result};
 use crate::{mobile, ui, Args, Command};
@@ -76,8 +76,7 @@ pub const NOT_ANY_MORE: &str = "Nothing on this iPhone answers as its pairing se
      looks again.";
 
 pub const MOBILE_UNAVAILABLE: &str = "The pairing service is still unavailable after retrying. \
-     Check LocalDevVPN and Developer Mode. The pairing file is kept. If you changed Airplane Mode, \
-     restore your network settings before trying again.";
+     Check LocalDevVPN and Developer Mode. The pairing file is kept.";
 
 pub async fn run(args: &Args) -> Result<Checked> {
     let in_minis = crate::web::available() || std::env::var_os("SIBOOT_MINIS_BIN").is_some();
@@ -114,7 +113,8 @@ pub async fn run(args: &Args) -> Result<Checked> {
         installs && ui::interactive(),
     )
     .await;
-    if args.pairing_path().exists() && installs && ui::interactive() {
+    let network = mobile::refresh_network().await;
+    if network == InternetPath::Cellular && args.pairing_path().exists() && installs && ui::interactive() {
         device.look_before_recovery(first, further).await.map_err(kept)?;
     } else {
         device.look_after(first, further).await.map_err(kept)?;
@@ -379,8 +379,7 @@ impl Device {
         }
         Some(Fail::new(
             format!(
-                "No port at {} answers as this iPhone's pairing service. Automatic recovery \
-                 supports cellular data. Check Developer Mode and LocalDevVPN if it still fails.",
+                "No port at {} answers as this iPhone's pairing service. Check Developer Mode and LocalDevVPN.",
                 self.asked.ip()
             ),
             self.missed.clone(),
@@ -391,6 +390,9 @@ impl Device {
     /// is still available for verification once the listener comes back.
     pub async fn recover_mobile_data(&mut self, paired: bool) -> Result<Option<SocketAddr>> {
         if self.missing_service().is_none() { return Ok(self.at); }
+        if mobile::refresh_network().await != InternetPath::Cellular {
+            return if self.briefly_checked || self.search_incomplete { self.look(true).await } else { Ok(self.at) };
+        }
         mobile::enable();
         let addr = self.asked;
         self.recover_mobile_data_with(paired, ui::interactive(), async move {
@@ -415,6 +417,7 @@ impl Device {
             // pairing listener is ready. Give the actual protocol time to start.
             return self.recover_guided_with(&mobile::WAITS, mobile::online).await;
         }
+        if !mobile::network_is_cellular() { return self.look(true).await; }
         let _guide = mobile::connection_help();
         self.recover_guided_with(&mobile::WAITS, mobile::online).await
     }
@@ -756,10 +759,6 @@ async fn recover_vpn(
     poll: Duration,
 ) -> std::result::Result<Found, Miss> {
     ui::status("opening LocalDevVPN to connect this iPhone");
-    ui::note(
-        "Allow LocalDevVPN to connect, then return to Open Minis. siboot will continue \
-         when the connection is ready.",
-    );
     let failure = match bridge.open_url(ENABLE_VPN_URL).await {
         Ok(true) => None,
         Ok(false) => Some("iOS did not open LocalDevVPN".to_string()),

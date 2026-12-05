@@ -5,28 +5,30 @@
 //! service after a short retry, even while cellular internet still works.
 //! Keep a working tunnel through sign-in and signing, then reuse it to install.
 //!
-//! Open Minis's shell can't see which network the iPhone is on: its netlink
-//! answers an empty dump, so there's no list of interfaces to read. siboot
-//! goes by what it can see instead. A complete search finding no pairing
-//! service enables connection preservation automatically, without a mode prompt.
-//! If automatic discovery still fails, show the cellular workaround before
-//! retrying: the user changes the radios, then we keep the resulting tunnel.
+//! iSH's interface list is not the iPhone's network state. Minis's native
+//! connection resolver reports the selected host interface instead. Only an
+//! unambiguous cellular path permits cellular recovery and its instructions.
+//! Wi-Fi, wired and unknown paths keep the ordinary connection flow.
 //! Internet loss only triggers another search; it never proves a local
 //! connection or tells us which setting the user changed.
 
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Mutex, atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering}};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::fail::{Fail, Result};
+use crate::bridge::{Bridge, InternetPath};
 use crate::{preflight, tunnel, ui};
 
 /// Automatic recovery preserves the tunnel from step 3 for step 6.
 static ON: AtomicBool = AtomicBool::new(false);
+static NETWORK: AtomicU8 = AtomicU8::new(InternetPath::Unknown as u8);
+static OBSERVED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static GUIDE_ON: AtomicBool = AtomicBool::new(false);
 /// How often internet recovery needed guidance.
 static ASKED_OFF: AtomicUsize = AtomicUsize::new(0);
 static ASKED_ON: AtomicUsize = AtomicUsize::new(0);
@@ -38,17 +40,35 @@ pub fn is_on() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+pub fn network_is_cellular() -> bool { NETWORK.load(Ordering::Relaxed) == InternetPath::Cellular as u8 }
+pub fn network_is_wifi() -> bool { NETWORK.load(Ordering::Relaxed) == InternetPath::Wifi as u8 }
+
+pub async fn refresh_network() -> InternetPath {
+    let path = Bridge::from_env().internet_path().await;
+    NETWORK.store(path as u8, Ordering::Relaxed);
+    *OBSERVED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    ui::detail(&format!("native internet connection path: {path:?}"));
+    if matches!(path, InternetPath::Wifi | InternetPath::Wired) {
+        ON.store(false, Ordering::Relaxed);
+        ui::clear_stop_note();
+        if GUIDE_ON.swap(false, Ordering::Relaxed) {
+            ui::guide_gone();
+            ui::status("正在检查本机连接");
+        }
+    }
+    path
+}
+
 /// A synchronous reminder, including exits that cannot await network cleanup.
 pub const RESTORE_NETWORK: &str = "若已开启飞行模式或关闭蜂窝数据，请恢复原设置。";
 
 const CONTROL_CENTER: &str = "Open Control Center: swipe down from the top-right corner of the screen.";
 const COME_BACK: &str = "Come back to Minis. siboot carries on by itself.";
 
-/// Minis cannot reliably identify the physical network behind a VPN. This
-/// safe recovery policy works on either network and never asks for a choice.
+/// Keep a verified cellular connection; a failed port never enables the mode.
 pub fn enable() {
+    if !network_is_cellular() { return; }
     if !ON.swap(true, Ordering::Relaxed) {
-        ui::stop_note(RESTORE_NETWORK);
         ui::detail("automatic connection recovery enabled; the working tunnel will be kept");
     }
 }
@@ -60,8 +80,7 @@ pub fn not_mobile_data(f: Fail) -> Fail {
     }
     Fail {
         advice: "This iPhone still refuses the local connection after retrying. Check \
-                 LocalDevVPN and Developer Mode, then run siboot again. Restore any network \
-                 settings you changed."
+                 LocalDevVPN and Developer Mode, then run siboot again."
             .into(),
         ..f
     }
@@ -137,11 +156,15 @@ pub struct ConnectionGuide;
 
 impl Drop for ConnectionGuide {
     fn drop(&mut self) {
+        GUIDE_ON.store(false, Ordering::Relaxed);
         ui::guide_gone();
     }
 }
 
 pub fn connection_help() -> ConnectionGuide {
+    if !network_is_cellular() { return ConnectionGuide; }
+    GUIDE_ON.store(true, Ordering::Relaxed);
+    ui::stop_note(RESTORE_NETWORK);
     ASKED_ON.fetch_add(1, Ordering::Relaxed);
     ui::show_guide(
         "Restore the local pairing connection",
@@ -219,6 +242,8 @@ pub async fn require_internet(need: Need) -> Result<()> {
 }
 
 fn show_internet_help(need: Need) {
+    if !network_is_cellular() { return; }
+    GUIDE_ON.store(true, Ordering::Relaxed);
     ASKED_OFF.fetch_add(1, Ordering::Relaxed);
     ui::show_guide(
         "Restore internet access",
@@ -266,8 +291,7 @@ where
     };
     let outcome = timeout(waits.longest, wait).await.map_err(|_| Fail::new(
         format!(
-            "The internet didn't come back within {} minutes. Check mobile data or \
-             Wi-Fi. If Airplane Mode is on, turn it off before trying again.",
+            "The internet didn't come back within {} minutes. Check the internet connection and try again.",
             waits.longest.as_secs() / 60
         ),
         "Apple's sign-in server never answered",
@@ -324,7 +348,7 @@ pub async fn wrap_up() {
         ASKED_ON.load(Ordering::Relaxed),
         ASKED_OFF.load(Ordering::Relaxed)
     ));
-    if !online().await {
+    if ASKED_ON.load(Ordering::Relaxed) > 0 && !online().await {
         ui::note("The internet is unavailable. If you turned on Airplane Mode, turn it off and restore your network settings.");
     }
 }
@@ -332,10 +356,14 @@ pub async fn wrap_up() {
 /// Whether Apple's sign-in server takes a connection: the internet as siboot
 /// needs it. Quick to fail in Airplane Mode, with no route and no DNS.
 pub async fn online() -> bool {
-    matches!(
+    let online = matches!(
         timeout(Duration::from_secs(4), TcpStream::connect(("gsa.apple.com", 443))).await,
         Ok(Ok(_))
-    )
+    );
+    let observe = is_on() && OBSERVED_AT.lock().unwrap_or_else(|e| e.into_inner())
+        .is_none_or(|last| last.elapsed() >= Duration::from_secs(5));
+    if online && observe { refresh_network().await; }
+    online
 }
 
 #[cfg(test)]

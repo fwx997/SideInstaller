@@ -429,9 +429,8 @@ pub async fn run_host(
                 ))
             }
             Err(_) => {
-                // In Mobile Data Mode Wi-Fi is off on purpose: whether Settings
-                // lists the entry in Airplane Mode is what the mode finds out.
-                let network = if mobile::is_on() { "" } else { "keep Wi-Fi on, " };
+                // Only name Wi-Fi when the native connection actually uses it.
+                let network = if mobile::network_is_wifi() { "keep Wi-Fi on, " } else { "" };
                 return Err(Fail::new(
                     format!(
                         "Nobody tapped Pair with {} within {}. If it never showed in Settings, \

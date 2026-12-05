@@ -1348,7 +1348,7 @@ fn interrupt() -> ! {
     stop_now("Stopped with Ctrl-C.")
 }
 
-static STOP_NOTE: OnceLock<&'static str> = OnceLock::new();
+static STOP_NOTE: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
 static STOP_CLEANUP: OnceLock<fn()> = OnceLock::new();
 static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1358,8 +1358,10 @@ pub fn on_stop_cleanup(cleanup: fn()) {
 
 /// Synchronous cleanup advice for exits that cannot wait for a network check.
 pub fn stop_note(note: &'static str) {
-    let _ = STOP_NOTE.set(note);
+    *STOP_NOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
 }
+
+pub fn clear_stop_note() { *STOP_NOTE.lock().unwrap_or_else(|e| e.into_inner()) = None; }
 
 fn stop_advice(reason: &str, note: Option<&str>) -> String {
     match note {
@@ -1376,7 +1378,7 @@ pub fn stop_now(reason: &str) -> ! {
         if let Some(cleanup) = STOP_CLEANUP.get() { cleanup(); }
     }
     let reason = crate::zh::text(reason);
-    let reason = stop_advice(&reason, STOP_NOTE.get().copied());
+    let reason = stop_advice(&reason, *STOP_NOTE.lock().unwrap_or_else(|e| e.into_inner()));
     let reason = reason.as_str();
     {
         let mut ui = ui();

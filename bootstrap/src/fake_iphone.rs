@@ -373,6 +373,8 @@ pub fn minis_stub(home: &Path) -> PathBuf {
     let open_denied = open_denied.to_string_lossy();
     let open_malformed = home.join("minis-open-malformed");
     let open_malformed = open_malformed.to_string_lossy();
+    let internet_path = home.join("internet-path");
+    let internet_path = internet_path.to_string_lossy();
     let scripts = [
         (
             "apple-open",
@@ -388,6 +390,10 @@ fi"#,
             r#"case "$1" in
 types) if [ -e "$UNDECLARED" ]; then t='"_http._tcp"'; else t='"_remotepairing-pairable-host._tcp","_http._tcp"'; fi
   echo '{"ok":true,"tool":"minis-bonjour","action":"types","data":{"types":['"$t"'],"source":"Info.plist NSBonjourServices","restricted":true}}' ;;
+resolve) if [ "$2" != --host ] || [ "$3" != gsa.apple.com ] || [ "$4" != --port ] || [ "$5" != 443 ]; then exit 2; fi
+  kind=wifi; if [ -e "$INTERNET_PATH" ]; then kind=$(cat "$INTERNET_PATH"); fi
+  case "$kind" in cellular) name=pdp_ip0 ;; wired) name=en5 ;; *) name=en0 ;; esac
+  printf '{"ok":true,"tool":"minis-bonjour","action":"resolve","data":{"connected":true,"path":{"interface":"%s","uses_peer_to_peer":false,"interfaces":[{"name":"%s","type":"%s","peer_to_peer":false}]}}}\n' "$name" "$name" "$kind" ;;
 list) if [ -e "$BACKGROUND" ]; then bg=true; else bg=false; fi
   if [ -e "$LEFTOVER" ]; then
     ads='{"id":"adv-0","kind":"advertise","type":"_remotepairing-pairable-host._tcp.","name":"0LD-HOST","guest_port":1,"listener_port":2,"state":"ready"}'
@@ -431,7 +437,7 @@ esac"#,
             format!(
                 "#!/bin/sh\nBACKGROUND='{background}'\nDENY='{deny}'\nUNDECLARED='{undeclared}'\n\
                  LEFTOVER='{leftover}'\nPLAYER_CLOSED='{closed}'\n\
-                 OPEN_DENIED='{open_denied}'\nOPEN_MALFORMED='{open_malformed}'\n\
+                 OPEN_DENIED='{open_denied}'\nOPEN_MALFORMED='{open_malformed}'\nINTERNET_PATH='{internet_path}'\n\
                  echo \"{name} $*\" >> '{log}'\n{body}\n"
             ),
         )

@@ -26,7 +26,8 @@ fn helper_install_prepare_restore_round_trip() {
         return;
     }
     for mode in ["installed-helper", "missing-helper", "missing-without-callback", "incompatible-helper", "native-launch-refused",
-        "immediate-manual", "immediate-add", "retry-late", "sharing-verified", "blocked-launch"] {
+        "immediate-manual", "immediate-add", "retry-late", "sharing-verified", "blocked-launch",
+        "wifi-stale-recovery", "wifi-unavailable-service", "wired-stale-recovery", "unknown-network", "cellular-to-wifi"] {
         let mut child = Command::new(std::env::current_exe().unwrap()).args(["--exact", TEST, "--nocapture"])
             .env(CHILD, mode).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(75);
@@ -43,6 +44,11 @@ async fn round_trip(mode: &str) {
     let scratch = Scratch(std::env::temp_dir().join(format!("siboot-helper-{}", Uuid::new_v4())));
     let home = &scratch.0;
     let bin = crate::fake_iphone::minis_stub(home);
+    let ordinary = mode.starts_with("wifi-") || mode.starts_with("wired-") || mode == "unknown-network";
+    let path = if mode.starts_with("wifi-") { "wifi" } else if mode.starts_with("wired-") { "wired" }
+        else if mode == "unknown-network" { "unknown" } else { "cellular" };
+    std::fs::write(home.join("internet-path"), path).unwrap();
+    if ordinary { std::fs::write(home.join("network-assistant-pending-v1"), "tunnel-restore\n").unwrap(); }
     let script = include_str!("../tests/network_helper_bridge.py");
     std::fs::write(bin.join("apple-open"), script).unwrap();
     std::fs::write(home.join("mode"), mode).unwrap();
@@ -64,6 +70,27 @@ async fn round_trip(mode: &str) {
     let _driver = PageDriver(Command::new("python3").arg("-c").arg(include_str!("../tests/network_helper_page.py"))
         .args([url.as_str(), home.to_str().unwrap()]).stdin(Stdio::null()).spawn().unwrap());
     initialize(home, ipa.to_str()).await.unwrap();
+    if ordinary {
+        assert!(has_pending() && !CHANGED_THIS_RUN.load(Ordering::Relaxed));
+        assert!(!prepare().await.unwrap(), "ordinary networks must not even check the shortcut");
+        let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = reservation.local_addr().unwrap();
+        drop(reservation);
+        let mut device = crate::preflight::Device::isolated(addr);
+        assert_eq!(device.look_for_recovery(true).await.unwrap(), None);
+        assert_eq!(device.recover_mobile_data(true).await.unwrap(), None);
+        crate::mobile::require_internet(crate::mobile::Need::SignIn).await.unwrap();
+        restore().await.unwrap();
+        finish().await;
+        finish_on_stop();
+        assert!(!home.join("helper-calls").exists());
+        assert!(!home.join("airplane").exists() && !home.join("wifi-off").exists());
+        assert!(has_pending() && !crate::mobile::is_on());
+        assert!(ui::recorded().iter().all(|line| !line.contains("飞行模式") && !line.contains("网络助手")));
+        assert_eq!(std::fs::read_to_string(home.join("pairing")).unwrap(), "saved pairing fixture");
+        assert_eq!(std::fs::read_to_string(home.join("certificate.p12")).unwrap(), "saved certificate fixture");
+        return;
+    }
     let started = Instant::now();
     if mode == "immediate-manual" {
         assert!(!ensure_ready().await.unwrap());
@@ -91,6 +118,19 @@ async fn round_trip(mode: &str) {
     listener.await.unwrap();
     assert!(has_pending() && home.join("airplane").exists());
     assert!(home.join("wifi-off").exists());
+
+    if mode == "cellular-to-wifi" {
+        std::fs::write(home.join("internet-path"), "wifi").unwrap();
+        std::fs::remove_file(home.join("airplane")).unwrap();
+        std::fs::remove_file(home.join("wifi-off")).unwrap();
+        restore().await.unwrap();
+        finish().await;
+        finish_on_stop();
+        assert!(!crate::mobile::is_on() && !CHANGED_THIS_RUN.load(Ordering::Relaxed));
+        assert!(has_pending(), "an unconfirmed old record must stay passive");
+        assert_eq!(std::fs::read_to_string(home.join("helper-calls")).unwrap(), "check\ntunnel-prepare\n");
+        return;
+    }
 
     // Restore uses another real bridge invocation and one-use HTTP receipt.
     restore().await.unwrap();

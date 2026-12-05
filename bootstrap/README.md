@@ -194,7 +194,7 @@ file is.
 
 | # | Step | How |
 |---|---|---|
-| 1 | Check | Apple's sign-in server answers; SideInstaller's latest release is downloaded, or the copy kept from an earlier run when that's the latest or GitHub doesn't answer ([above](#where-github-is-blocked)); the iPhone answers RPPairing on `10.7.0.1:49152` through LocalDevVPN, or on the port its pairing service has instead ([below](#the-pairing-port)), and when nothing answers, siboot asks for LocalDevVPN and dials again; when every port refuses while Apple answers, siboot offers Mobile Data Mode ([below](#on-mobile-data)) |
+| 1 | Check | Apple's sign-in server answers; SideInstaller's latest release is downloaded, or the copy kept from an earlier run when that's the latest or GitHub doesn't answer ([above](#where-github-is-blocked)); the iPhone answers RPPairing on `10.7.0.1:49152` through LocalDevVPN, or on the port its pairing service has instead ([below](#the-pairing-port)), and when nothing answers, siboot asks for LocalDevVPN and dials again; when the native path confirms cellular and the service remains unavailable, siboot starts cellular recovery ([below](#on-mobile-data)) |
 | 2 | Pairing | the file saved in `~/.siboot` on an earlier run, while the iPhone accepts it; else a new pairing, made here ([below](#pairing-in-minis)); then pair-verified with the iPhone |
 | 3 | Connect | pair-verify → `createListener` → TLS-PSK → CDTunnel → software TCP → RSD, as `tunnel_create_rppairing_multihost` does; lockdownd gives the UDID |
 | 4 | Apple ID | the Apple Account picked from those saved, or typed, and its saved token before any password ([below](#saved-apple-accounts)); then rust-core's `apple_session.rs`, compiled unchanged: saved token first, then GrandSlam + 2FA, Mac-ADI anisette servers in SideInstaller's Auto order; then the team, picked when Apple lists more than one ([below](#more-than-one-team)) |
@@ -250,11 +250,14 @@ can keep working after mobile data returns. SideInstaller measured this on an
 iPhone 16 with iOS 27.2.1 on 2026-11-26. siboot supports Mobile Data Mode as a beta
 ([`src/mobile.rs`](src/mobile.rs)).
 
-Open Minis's shell can't tell which network the iPhone is on: its netlink
-answers with an empty list, so there are no interfaces to read. siboot goes by
-what it can see instead. A missing pairing service enables connection recovery
-automatically, without a Wi-Fi/cellular choice or confirmation. A working
-internet connection must not prevent local service discovery.
+The iSH shell's interface list is not the iPhone's network state. siboot uses
+Minis's native connection resolver to read the selected interface of a short
+connection to Apple's sign-in server. Only an unambiguous cellular path enables
+cellular recovery, shortcut checks and radio guidance. Wi-Fi (including metered
+hotspots), wired and unknown paths keep normal service discovery. A missing
+pairing service or a VPN route never proves cellular use. A stale recovery
+record is passive at startup; cleanup only restores changes made during this
+run, and skips the shortcut if Wi-Fi or wired connectivity is now confirmed.
 
 - After returning from LocalDevVPN, the native foreground result and a local
   refusal or reply allow discovery to proceed. A refusal proves only the route;
@@ -276,7 +279,7 @@ internet connection must not prevent local service discovery.
 - Step 6 installs through that tunnel while it still answers (lockdownd gives
   the iOS version within 8 s). A refused or timed-out endpoint is rediscovered,
   and the new endpoint is used for pair verification and tunnel creation.
-- Any later refused connection uses the same recovery flow. At the end, if
+- Any later refused connection uses the same recovery flow. At the end, if cellular guidance was shown and
   internet access is unavailable, siboot asks the user to restore any changed
   network settings. The log records whether the kept tunnel still answered.
   A missing service alone does not discard or replace an existing pairing file.
