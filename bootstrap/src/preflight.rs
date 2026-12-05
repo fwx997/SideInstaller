@@ -197,6 +197,11 @@ pub struct Device {
 }
 
 impl Device {
+    #[cfg(test)]
+    pub(crate) fn isolated(asked: SocketAddr) -> Self {
+        Self::with(asked, Vec::new(), &KNOCKS)
+    }
+
     pub fn new(asked: SocketAddr) -> Self {
         let mut device = Self::with(asked, DYNAMIC_PORTS.collect(), &KNOCKS);
         device.native_discovery = true;

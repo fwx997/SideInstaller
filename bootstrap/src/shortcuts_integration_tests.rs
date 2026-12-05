@@ -64,7 +64,7 @@ async fn round_trip(mode: &str) {
         while !radio.exists() { sleep(Duration::from_millis(20)).await; }
         crate::preflight::tests::serve_pairing(socket.listen(128).unwrap());
     });
-    let mut device = crate::preflight::Device::new(addr);
+    let mut device = crate::preflight::Device::isolated(addr);
     assert_eq!(device.look_for_recovery(true).await.unwrap(), None);
     assert_eq!(device.recover_mobile_data(true).await.unwrap(), Some(addr));
     listener.await.unwrap();

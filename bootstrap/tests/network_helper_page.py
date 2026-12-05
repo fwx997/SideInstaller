@@ -14,11 +14,11 @@ with urlopen(base + "events", timeout=65) as events:
         if not raw.startswith(b"data: "):
             continue
         event = json.loads(raw[6:])
-        if event["t"] == "handoff" and mode == "native-launch-refused":
+        if event.get("t") == "handoff" and mode == "native-launch-refused":
             subprocess.run([str(home / "stub-bin/apple-open"), event["url"], "--compact"],
                            env={**os.environ, "SIBOOT_HELPER_BUTTON": "1"}, check=True, timeout=8,
                            stdout=subprocess.DEVNULL)
-        if event["t"] != "ask":
+        if event.get("t") != "ask":
             continue
         answer = {"id": event["id"]}
         if event["kind"] == "choose":
