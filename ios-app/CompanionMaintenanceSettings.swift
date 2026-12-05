@@ -29,7 +29,8 @@ enum CompanionMaintenanceSettings {
                           userInfo: [NSLocalizedDescriptionKey: "当前宿主未提供网络助手，请更新三合一后重试。"])
         }
         typealias Completion = @convention(block) (NSString, NSString?) -> Void
-        typealias Run = @convention(c) (AnyClass, Selector, NSString, Completion) -> Void
+        // The host copies this completion and invokes it after the IMP call returns.
+        typealias Run = @convention(c) (AnyClass, Selector, NSString, @escaping Completion) -> Void
         let run = unsafeBitCast(method_getImplementation(method), to: Run.self)
         let result: (String, String?) = await withCheckedContinuation { continuation in
             run(bridge, selector, operation as NSString) { status, message in
