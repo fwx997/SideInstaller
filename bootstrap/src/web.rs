@@ -59,13 +59,14 @@ const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 static SERVER: OnceLock<Server> = OnceLock::new();
 static NETWORK_CALLBACK: OnceLock<fn(&str, &str) -> bool> = OnceLock::new();
-static HELPER_EXPORT: OnceLock<fn(&str) -> Option<Vec<u8>>> = OnceLock::new();
+type HelperExport = fn(&str) -> Option<Vec<u8>>;
+static HELPER_EXPORT: OnceLock<HelperExport> = OnceLock::new();
 
 pub fn on_network_callback(callback: fn(&str, &str) -> bool) {
     let _ = NETWORK_CALLBACK.set(callback);
 }
 
-pub fn on_helper_export(callback: fn(&str) -> Option<Vec<u8>>) {
+pub fn on_helper_export(callback: HelperExport) {
     let _ = HELPER_EXPORT.set(callback);
 }
 
