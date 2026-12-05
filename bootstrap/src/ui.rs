@@ -1062,20 +1062,25 @@ fn big_digits(code: &str) -> [String; 3] {
 /// One of `options`, while the running step shows `title`: the arrows move,
 /// a digit or return picks. None when the user backs out (Esc).
 pub fn choose(title: &str, options: &[String]) -> Option<usize> {
+    choose_with_back(title, options, false)
+}
+
+/// Expose a Back button only when the caller has an actual previous screen.
+pub fn choose_with_back(title: &str, options: &[String], can_go_back: bool) -> Option<usize> {
     let options = options.iter().map(|value| crate::zh::text(value).into_owned()).collect::<Vec<_>>();
     let options = options.as_slice();
     let title = crate::zh::text(title);
     let title = title.as_ref();
     let picked = match web::page() {
         Some(_) if options.is_empty() => None,
-        Some(page) => page.choose(title, options),
-        None => choose_prompt(title, options),
+        Some(page) => page.choose(title, options, can_go_back),
+        None => choose_prompt(title, options, can_go_back),
     };
     record_answer(title, picked.and_then(|i| options.get(i)).map(String::as_str));
     picked
 }
 
-fn choose_prompt(title: &str, options: &[String]) -> Option<usize> {
+fn choose_prompt(title: &str, options: &[String], can_go_back: bool) -> Option<usize> {
     if options.is_empty() {
         return None;
     }
@@ -1084,7 +1089,7 @@ fn choose_prompt(title: &str, options: &[String]) -> Option<usize> {
         for (i, option) in options.iter().enumerate() {
             println!("{INDENT}  {}: {option}", i + 1);
         }
-        let line = ask("序号（留空停止）：")?;
+        let line = ask(if can_go_back { "序号（留空返回）：" } else { "序号（留空停止）：" })?;
         return line
             .trim()
             .parse::<usize>()
@@ -1096,7 +1101,7 @@ fn choose_prompt(title: &str, options: &[String]) -> Option<usize> {
     let Some(mut keys) = term::Keys::open() else {
         degrade();
         swap_status(&saved);
-        return choose_prompt(title, options);
+        return choose_prompt(title, options, can_go_back);
     };
     let mut at = 0;
     let picked = loop {
@@ -1122,7 +1127,7 @@ fn choose_prompt(title: &str, options: &[String]) -> Option<usize> {
             lines.push(
                 rail()
                     .add(NONE, " ".repeat(NAME_WIDTH))
-                    .add(DIM, format!("↑↓ ↵{digits} · esc back")),
+                    .add(DIM, format!("↑↓ ↵{digits} · esc：{}", if can_go_back { "返回" } else { "停止" })),
             );
             ui.show_dialog(lines, None);
         }

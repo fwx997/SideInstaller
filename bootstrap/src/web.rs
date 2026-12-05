@@ -361,9 +361,9 @@ impl Server {
     }
 
     /// One of `options`, by index. None when the page backs out.
-    pub fn choose(&self, title: &str, options: &[String]) -> Option<usize> {
+    pub fn choose(&self, title: &str, options: &[String], can_go_back: bool) -> Option<usize> {
         loop {
-            let answer = self.ask(json!({"kind": "choose", "question": title, "options": options}));
+            let answer = self.ask(json!({"kind": "choose", "question": title, "options": options, "canGoBack": can_go_back}));
             if cancelled(&answer) {
                 return None;
             }
@@ -1212,7 +1212,7 @@ mod tests {
         let mut reader = subscribe(server, None);
         let options = vec!["Text it".to_string(), "Call".to_string()];
         let chosen = asked(server, move |s| {
-            s.choose("how should Apple send the code?", &options)
+            s.choose("how should Apple send the code?", &options, false)
         });
         let question = until(&mut reader, "ask");
         assert_eq!(question["options"][1], "Call");

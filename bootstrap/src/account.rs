@@ -343,7 +343,7 @@ fn remember_account(home: &Path, apple_id: &str) -> bool {
 fn forget_one(home: &Path, storage: &Path, accounts: &[String]) {
     let index = match accounts {
         [_] => Some(0),
-        _ => ui::choose(saved::FORGET_WHICH, accounts),
+        _ => ui::choose_with_back(saved::FORGET_WHICH, accounts, true),
     };
     let Some(email) = index.and_then(|i| accounts.get(i)) else {
         return;
@@ -907,7 +907,7 @@ fn ask_two_factor_live(prompt: &Prompt) -> Option<TwoFactorCallbackResponse> {
         }
         let ways = prompt.ways();
         let labels: Vec<String> = ways.iter().map(|(label, _)| label.clone()).collect();
-        match ui::choose("how should Apple send the code?", &labels) {
+        match ui::choose_with_back("how should Apple send the code?", &labels, sent.is_some()) {
             Some(i) => return ways.into_iter().nth(i).map(|(_, answer)| answer),
             // Back to the boxes, when a code is on its way.
             None if sent.is_some() => continue,

@@ -84,7 +84,11 @@ async function checkPage(browser, name, viewport) {
     await answer(page, () => page.getByRole('button', { name: '否', exact: true }).click(), { id: 6, yes: false });
 
     await emit(page, { t: 'ask', id: 7, kind: 'choose', question: '选择团队', options: ['第一个团队', '第二个团队'] });
+    assert.equal(await page.getByRole('button', { name: '返回', exact: true }).count(), 0);
+    assert.equal(await page.locator('#ask .actions').count(), 0);
     await answer(page, () => page.getByRole('button', { name: '第二个团队', exact: true }).click(), { id: 7, index: 1 });
+    await emit(page, { t: 'ask', id: 70, kind: 'choose', question: '移除已保存的账户', options: ['账户一', '账户二'], canGoBack: true });
+    await answer(page, () => page.getByRole('button', { name: '返回', exact: true }).click(), { id: 70, cancel: true });
     await emit(page, { t: 'ask', id: 8, kind: 'line', question: '可选备注', label: '备注' });
     await answer(page, () => page.getByRole('button', { name: '取消', exact: true }).click(), { id: 8, cancel: true });
     await emit(page, { t: 'ask', id: 9, kind: 'line', question: '可选备注', label: '备注' });
@@ -121,6 +125,8 @@ async function checkPage(browser, name, viewport) {
       options: ['打开快捷指令', '安装快捷指令', '手动连接'],
     });
     await page.getByRole('button', { name: '安装快捷指令', exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: '返回', exact: true }).count(), 0);
+    assert.equal(await page.locator('#ask .actions').count(), 0);
     assert.equal(await page.getByRole('link', { name: '打开网络助手' }).count(), 0);
     await page.screenshot({ path: path.join(output, 'siboot-' + name + '-helper-start.png'), fullPage: true });
     await answer(page, () => page.getByRole('button', { name: '打开快捷指令', exact: true }).click(), { id: 10, index: 0 });
