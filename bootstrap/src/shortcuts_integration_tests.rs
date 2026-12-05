@@ -56,13 +56,13 @@ async fn round_trip(mode: &str) {
     initialize(home).await.unwrap();
 
     // The service starts only after the helper has actually prepared the radio.
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let addr = socket.local_addr().unwrap();
+    let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = reservation.local_addr().unwrap();
+    drop(reservation);
     let radio = home.join("airplane");
     let listener = tokio::spawn(async move {
         while !radio.exists() { sleep(Duration::from_millis(20)).await; }
-        crate::preflight::tests::serve_pairing(socket.listen(128).unwrap());
+        crate::preflight::tests::serve_pairing(tokio::net::TcpListener::bind(addr).await.unwrap());
     });
     let mut device = crate::preflight::Device::isolated(addr);
     assert_eq!(device.look_for_recovery(true).await.unwrap(), None);

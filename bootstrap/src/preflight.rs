@@ -1530,9 +1530,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn brief_initial_check_calls_the_helper_without_another_retry() {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind(local(0)).unwrap();
-        let addr = socket.local_addr().unwrap();
+        let addr = local(closed_port().await);
         let mut device = Device::with(addr, vec![silent_service().await], &DEADLINE);
         let started = Instant::now();
         assert_eq!(device.look_before_recovery(probe(addr).await, true).await.unwrap(), None);
@@ -1542,7 +1540,7 @@ pub(super) mod tests {
             async { panic!("the initial check must not be followed by another retry or sweep") },
             async {
                 called.set(called.get() + 1);
-                serve_pairing(socket.listen(128).unwrap());
+                serve_pairing(TcpListener::bind(addr).await.unwrap());
                 Ok(true)
             }).await.unwrap();
         assert_eq!(called.get(), 1);
@@ -1565,9 +1563,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn first_search_deadline_still_calls_the_helper_and_verifies_pairing() {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind(local(0)).unwrap();
-        let addr = socket.local_addr().unwrap();
+        let addr = local(closed_port().await);
         let mut device = Device::with(addr, vec![silent_service().await], &DEADLINE);
         assert_eq!(device.look(true).await.unwrap(), None);
         assert!(!device.searched && device.search_incomplete);
@@ -1575,7 +1571,7 @@ pub(super) mod tests {
         let called = std::cell::Cell::new(0);
         let result = device.recover_mobile_data_with(true, true, async { Ok(()) }, async {
             called.set(called.get() + 1);
-            serve_pairing(socket.listen(128).unwrap());
+            serve_pairing(TcpListener::bind(addr).await.unwrap());
             Ok(true)
         }).await.unwrap();
         assert_eq!(called.get(), 1);
@@ -1585,18 +1581,15 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn second_search_deadline_cannot_skip_the_network_helper() {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind(local(0)).unwrap();
-        let addr = socket.local_addr().unwrap();
-        let stalls = tokio::net::TcpSocket::new_v4().unwrap();
-        stalls.bind(local(0)).unwrap();
+        let addr = local(closed_port().await);
+        let stalls = local(closed_port().await);
         let other = other_service().await;
-        let mut device = Device::with(addr, vec![stalls.local_addr().unwrap().port(), other], &DEADLINE);
+        let mut device = Device::with(addr, vec![stalls.port(), other], &DEADLINE);
         // The reported first sweep completed with only an unrelated TCP listener.
         assert_eq!(device.look(true).await.unwrap(), None);
         assert!(device.searched && !device.search_incomplete);
         assert!(device.missed().contains(&other.to_string()));
-        let listener = stalls.listen(128).unwrap();
+        let listener = TcpListener::bind(stalls).await.unwrap();
         let stalled = tokio::spawn(async move {
             let mut held = Vec::new();
             while let Ok((stream, _)) = listener.accept().await { held.push(stream); }
@@ -1605,7 +1598,7 @@ pub(super) mod tests {
         let started = Instant::now();
         let result = device.recover_mobile_data_with(true, true, async { Ok(()) }, async {
             called.set(called.get() + 1);
-            serve_pairing(socket.listen(128).unwrap());
+            serve_pairing(TcpListener::bind(addr).await.unwrap());
             Ok(true)
         }).await.unwrap();
         assert_eq!(called.get(), 1);
