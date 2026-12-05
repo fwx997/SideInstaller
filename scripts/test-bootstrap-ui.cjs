@@ -59,7 +59,7 @@ async function checkPage(browser, name, viewport) {
       actions.push({ path: url.pathname, method: request.method() });
       return route.fulfill({ status: 204 });
     }
-    if (url.pathname.endsWith('/answer') || url.pathname.endsWith('/stop')) {
+    if (url.pathname.endsWith('/answer') || url.pathname.endsWith('/stop') || url.pathname.endsWith('/switch-account')) {
       actions.push({ path: url.pathname, fields: request.postDataJSON() });
       if (url.pathname.endsWith('/answer') && rejectAnswer) return route.abort();
       return route.fulfill({ contentType: 'application/json', body: '{}' });
@@ -70,7 +70,19 @@ async function checkPage(browser, name, viewport) {
     await page.goto('https://siboot.test/run/');
     assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
     await page.getByRole('heading', { name: '正在连接 siboot…' }).waitFor();
-    await emit(page, { t: 'header', version: '0.22.1-triple.10', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
+    await emit(page, { t: 'header', version: '0.22.1-triple.12', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
+    assert.equal(await page.getByRole('button', { name: '切换账号', exact: true }).count(), 0);
+    await emit(page, { t: 'account_switch', available: true, requested: false });
+    assert.equal(await page.locator('#ask').isVisible(), false, 'a saved account does not add a mandatory question');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    const switchRequest = page.waitForRequest(value => value.url().endsWith('/switch-account'));
+    await page.getByRole('button', { name: '切换账号', exact: true }).click();
+    assert.deepEqual((await switchRequest).postDataJSON(), {});
+    await page.getByRole('button', { name: '已选切换', exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: '已选切换', exact: true }).isDisabled(), true);
+    await page.screenshot({ path: path.join(output, name + '-account-switch.png'), fullPage: true });
+    await emit(page, { t: 'account_switch', available: false, requested: true });
+    assert.equal(await page.locator('#switch-account').isVisible(), false);
     await emit(page, { t: 'plan', steps: ['检查网络与安装包', '配对这台设备', '连接设备', '签名', '安装'] });
     await emit(page, { t: 'step', n: 1, title: '正在下载完整更新包' });
     await emit(page, { t: 'progress', label: '下载', bytes: true, done: 10 * 1048576, total: 20 * 1048576 });

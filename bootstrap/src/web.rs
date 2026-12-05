@@ -223,6 +223,7 @@ struct State {
     asking: Option<u64>,
     answer: Option<Value>,
     automatic_choice: Option<(u64, bool)>,
+    account_switch: Option<bool>,
     questions: u64,
     /// The event streams open now, and how many events each has sent.
     streams: HashMap<u64, usize>,
@@ -263,6 +264,19 @@ impl Server {
 
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/{}/", self.shared.port, self.shared.key)
+    }
+
+    pub fn offer_account_switch(&self, available: bool) {
+        let mut state = self.shared.lock();
+        state.account_switch = available.then_some(false);
+        self.shared.push(&mut state, json!({"t": "account_switch", "available": available, "requested": false}));
+    }
+
+    pub fn take_account_switch(&self) -> bool {
+        let mut state = self.shared.lock();
+        let requested = state.account_switch.take().unwrap_or(false);
+        self.shared.push(&mut state, json!({"t": "account_switch", "available": false, "requested": requested}));
+        requested
     }
 
     pub fn send(&self, event: Value) {
@@ -675,6 +689,7 @@ fn handle(shared: &Shared, stream: TcpStream) -> io::Result<()> {
             respond(&stream, 303, &[("Location", "minis://")], b"")
         }
         ("POST", "/answer") => answer(shared, &stream, &request),
+        ("POST", "/switch-account") => switch_account(shared, &stream, &request),
         ("GET", path) if path.starts_with("/helper/") => {
             let token = path.strip_prefix("/helper/").and_then(|rest| rest.strip_suffix("/NetworkAssistant.shortcut"));
             let data = token.and_then(|token| HELPER_EXPORT.get().and_then(|export| export(token)));
@@ -684,7 +699,7 @@ fn handle(shared: &Shared, stream: TcpStream) -> io::Result<()> {
                 ("X-Content-Type-Options", "nosniff")], &data)
         }
         ("POST", "/stop") => stop(shared, &stream, &request),
-        (_, "" | "/" | "/events" | "/answer" | "/stop") => refuse(&stream, 405),
+        (_, "" | "/" | "/events" | "/answer" | "/stop" | "/switch-account") => refuse(&stream, 405),
         _ => refuse(&stream, 404),
     }
 }
@@ -735,6 +750,21 @@ fn answer(shared: &Shared, stream: &TcpStream, request: &Request) -> io::Result<
     };
     // 409: answered already, or not asked.
     respond(stream, if taken { 204 } else { 409 }, &[], b"")
+}
+
+fn switch_account(shared: &Shared, stream: &TcpStream, request: &Request) -> io::Result<()> {
+    if let Err(status) = posted_json(shared, request) { return refuse(stream, status); }
+    let accepted = {
+        let mut state = shared.lock();
+        if state.account_switch.is_some() && !state.ended {
+            state.account_switch = Some(true);
+            shared.push(&mut state, json!({"t": "account_switch", "available": true, "requested": true}));
+            true
+        } else {
+            false
+        }
+    };
+    respond(stream, if accepted { 204 } else { 409 }, &[], b"")
 }
 
 fn stop(shared: &Shared, stream: &TcpStream, request: &Request) -> io::Result<()> {
@@ -1062,6 +1092,24 @@ mod tests {
         );
         let own = format!("Origin: http://127.0.0.1:{}\r\n", server.shared.port);
         assert_eq!(post(&server, &stop, "{}", &own), 204);
+    }
+
+    #[test]
+    fn account_switching_is_optional_and_cannot_change_an_identity_after_sign_in_starts() {
+        let server = served();
+        let path = format!("{}/switch-account", base(&server));
+        assert_eq!(post(&server, &path, "{}", ""), 409);
+        server.offer_account_switch(true);
+        assert!(!server.take_account_switch(), "normal runs proceed without a choice");
+        server.offer_account_switch(true);
+        assert_eq!(post(&server, &path, "{}", "Origin: https://other.example\r\n"), 403);
+        assert_eq!(post(&server, &path, "{}", ""), 204);
+        assert!(server.take_account_switch());
+        assert_eq!(post(&server, &path, "{}", ""), 409);
+        assert!(!server.take_account_switch());
+        server.offer_account_switch(true);
+        server.close();
+        assert_eq!(post(&server, &path, "{}", ""), 409);
     }
 
     #[test]

@@ -39,7 +39,8 @@ main{max-width:34rem; margin:0 auto; padding:max(20px,env(safe-area-inset-top)) 
 
 /* ---------- the head: name, what this run does, the one thing to keep in mind ---------- */
 
-.top{display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:32px}
+.top{display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; min-height:32px}
+.top-actions{display:flex; align-items:center; gap:8px; margin-left:auto}
 .brand{display:flex; align-items:center; gap:8px}
 .badge{padding:4px 10px; border-radius:999px; background:var(--off-white); color:var(--page); font-size:14px; font-weight:600; line-height:1}
 .version{font:400 13px/1 var(--mono); color:var(--muted)}
@@ -169,7 +170,10 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
 <main>
   <header class="top">
     <div class="brand"><span class="badge">siboot</span><span class="version" id="version"></span></div>
-    <button type="button" class="stop" id="stop" hidden>停止</button>
+    <div class="top-actions">
+      <button type="button" class="stop" id="switch-account" hidden>切换账号</button>
+      <button type="button" class="stop" id="stop" hidden>停止</button>
+    </div>
   </header>
   <h1 class="tagline" id="tagline">正在连接 siboot…</h1>
   <p class="keep" id="keep" hidden></p>
@@ -196,7 +200,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
   };
 
   const stepsEl = $("steps"), askEl = $("ask"), outcomeEl = $("outcome"),
-        afterEl = $("after"), bannerEl = $("banner"), stopEl = $("stop");
+        afterEl = $("after"), bannerEl = $("banner"), stopEl = $("stop"), accountEl = $("switch-account");
 
   let steps = [];        // one per step of the plan
   let active = -1;       // index of the running step
@@ -205,6 +209,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
   let lastHeard = Date.now();
   let heard = false, ended = false;
   let asking = null;     // the question on screen
+  let accountAvailable = false, accountRequested = false;
   let bar = null;        // the progress bar's label and start
   const links = [];
   let source = null;
@@ -508,6 +513,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     guideEnd();
     handoffEnd();
     stopEl.hidden = true;
+    accountSwitch({ available: false });
     if (source) source.close();
     banner("siboot 已结束，可以关闭此页面。", "", "done");
   }
@@ -720,6 +726,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
       case "failure": failure(e); break;
       case "ask": ask(e); break;
       case "choice_update": choiceUpdate(e); break;
+      case "account_switch": accountSwitch(e); break;
       case "pin": pin(e); break;
       case "pin_end": pinEnd(); break;
       case "guide": guide(e); break;
@@ -758,6 +765,29 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
       banner("");
     }
   }, 1000);
+
+  function accountSwitch(e) {
+    accountAvailable = !!e.available && !ended;
+    accountRequested = !!e.requested;
+    accountEl.hidden = !accountAvailable;
+    accountEl.disabled = accountRequested;
+    accountEl.textContent = accountRequested ? "已选切换" : "切换账号";
+  }
+
+  accountEl.addEventListener("click", async () => {
+    if (!accountAvailable || accountRequested) return;
+    accountEl.disabled = true;
+    try {
+      const response = await fetch("switch-account", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
+      });
+      if (response.status === 409) accountSwitch({ available: false });
+      else if (response.ok && accountAvailable) accountSwitch({ available: true, requested: true });
+      else accountEl.disabled = accountRequested;
+    } catch (_) {
+      accountEl.disabled = accountRequested;
+    }
+  });
 
   // Stop asks twice: the first tap only arms it.
   let armed = 0;

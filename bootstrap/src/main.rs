@@ -115,6 +115,7 @@ pub struct Args {
     pub home: PathBuf,
     pub pairing_file: Option<PathBuf>,
     pub apple_id: Option<String>,
+    pub choose_account: bool,
     pub ipa: Option<String>,
     pub anisette: Option<String>,
     pub certificate: Option<PathBuf>,
@@ -151,6 +152,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
         home: default_home(),
         pairing_file: None,
         apple_id: None,
+        choose_account: false,
         ipa: None,
         anisette: None,
         certificate: None,
@@ -182,6 +184,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
             "--home" => args.home = PathBuf::from(value("--home")?),
             "--pairing-file" => args.pairing_file = Some(PathBuf::from(value("--pairing-file")?)),
             "--apple-id" => args.apple_id = Some(value("--apple-id")?),
+            "--choose-account" => args.choose_account = true,
             "--ipa" => args.ipa = Some(value("--ipa")?),
             "--anisette" => args.anisette = Some(value("--anisette")?),
             "--certificate" => args.certificate = Some(PathBuf::from(value("--certificate")?)),
@@ -205,6 +208,9 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
     }
     if args.certificate_password_file.is_some() && args.certificate.is_none() {
         return Err("--certificate-password-file requires --certificate".into());
+    }
+    if args.choose_account && (args.apple_id.is_some() || args.command != Command::All) {
+        return Err("--choose-account is for installation and cannot be combined with --apple-id".into());
     }
     Ok(Parsed::Run(Box::new(args)))
 }
@@ -240,9 +246,11 @@ fn usage() {
 {options}
   {apple_id}
       指定 Apple 账户；也可使用 SIBOOT_APPLE_ID，
-      或在提示中选择已保存的账户。仅会话失效时
+      未指定时自动使用上次成功登录的账户。会话失效时
       才需要密码，通过隐藏输入或 SIBOOT_PASSWORD
       提供。
+  --choose-account
+      主动选择或管理账户，不自动使用历史账户。
   {ipa}
       安装指定 IPA；未指定时下载 SideInstaller。
   {anisette}
@@ -482,6 +490,7 @@ where
 async fn pipeline(args: &Args) -> Result<()> {
     std::fs::create_dir_all(&args.home)
         .map_err(|e| Fail::new(format!("Couldn't create {}.", args.home.display()), e.to_string()))?;
+    account::offer_account_switch(args);
     shortcuts::initialize(&args.home, args.ipa.as_deref()).await?;
 
     let devmode = args.command == Command::DeveloperMode;
@@ -736,6 +745,8 @@ mod tests {
         assert_eq!(parse("--terminal").web, Some(false));
         assert_eq!(parse("--plain").web, None);
         assert_eq!(parse("").web, None);
+        assert!(!parse("").choose_account);
+        assert!(parse("--choose-account --web").choose_account);
     }
 
     #[test]
@@ -759,6 +770,8 @@ mod tests {
             "connect --turn-on",
             "--repair",
             "--advertiser minis",
+            "--choose-account --apple-id one@example.com",
+            "check --choose-account",
         ] {
             assert!(parse_args(line.split_whitespace().map(String::from)).is_err(), "{line}");
         }

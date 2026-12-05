@@ -1,5 +1,6 @@
 //! The Apple Accounts siboot remembers (step 4). A later run offers them in a
-//! menu instead of asking for the email, and signs in with the token saved
+//! menu when switching accounts, and otherwise uses the most recently signed-in
+//! account with the token saved
 //! with one, without the password, for as long as Apple takes it (account.rs).
 //!
 //! Only the emails are kept, in `~/.siboot/apple-accounts`, one a line, the one
@@ -29,7 +30,7 @@ pub const FORGET: &str = "Forget an Apple Account";
 pub const FORGET_WHICH: &str = "forget which Apple Account?";
 
 /// Said the first time an Apple Account signs in.
-pub const SAVED: &str = "siboot will offer this Apple Account next time, and skip the password \
+pub const SAVED: &str = "siboot will use this Apple Account next time, and skip the password \
                          while Apple's sign-in lasts. It saves the email, never the password.";
 /// Said when there was a saved sign-in, but Apple wants the password again.
 pub const RUN_OUT: &str = "The saved sign-in has run out, so Apple needs the password again.";

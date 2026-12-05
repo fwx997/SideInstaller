@@ -71,7 +71,7 @@ const EXACT: &[(&str, &str)] = &[
     ("Another Apple Account", "使用其他 Apple 账户"),
     ("Forget an Apple Account", "忘记 Apple 账户"),
     ("forget which Apple Account?", "选择要忘记的 Apple 账户"),
-    ("siboot will offer this Apple Account next time, and skip the password while Apple's sign-in lasts. It saves the email, never the password.", "下次安装可选择此账户；登录会话有效时无需再次输入密码。仅保存邮箱和登录会话，不保存密码。"),
+    ("siboot will use this Apple Account next time, and skip the password while Apple's sign-in lasts. It saves the email, never the password.", "下次安装默认使用此账户；登录会话有效时无需再次输入密码。仅保存邮箱和登录会话，不保存密码。"),
     ("The saved sign-in has run out, so Apple needs the password again.", "原有登录会话已失效，请重新输入 Apple 账户密码。"),
     ("sign with which team?", "选择签名团队"),
     ("A free team's apps last 7 days; a paid team's last a year.", "免费团队签名有效期为 7 天；付费团队为 1 年。"),

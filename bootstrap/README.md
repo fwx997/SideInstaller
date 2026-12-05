@@ -319,8 +319,11 @@ later run needn't ask for them ([`src/saved.rs`](src/saved.rs)):
   (one a line, mode 600, seven at most), and the first time, step 4 says so.
   The first run of 0.20.0 starts that list with the accounts that signed in
   with an earlier siboot, from the tokens they left (below), the latest first.
-- The next run asks **Sign in with which Apple Account?**: each saved one, the
-  last used first, then **Another Apple Account**, the email field as before
+- The next run automatically uses the last successfully signed-in account,
+  including when several accounts are saved. The page's **切换账号** button is
+  available while preparing the connection; clicking it, or running with
+  `--choose-account`, opens **Sign in with which Apple Account?** at the sign-in
+  step. It lists each saved one, the last used first, then **Another Apple Account**, the email field as before
   (Cancel comes back to the menu), and **Forget an Apple Account**, which asks
   which one, then yes or no. Forgetting one takes its email off the list and
   deletes its saved token, but keeps its signing key, as SideInstaller does
@@ -340,7 +343,7 @@ later run needn't ask for them ([`src/saved.rs`](src/saved.rs)):
   before. When no server gets the token to Apple, or Apple is limiting
   sign-ins, siboot stops as it would have with the password: `open` doesn't
   log in for those either.
-- `--apple-id` or `SIBOOT_APPLE_ID` skips the menu, and the token is still
+- `--apple-id` or `SIBOOT_APPLE_ID` overrides the historical default, and the token is still
   tried first. `SIBOOT_PASSWORD` skips that try; `open` then tries the token
   itself.
 

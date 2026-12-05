@@ -42,7 +42,7 @@ use crate::error_text::report_text;
 use crate::fail::{Fail, Result};
 use crate::saved;
 use crate::team::{self, Kind};
-use crate::{ui, Args};
+use crate::{ui, web, Args, Command};
 
 /// Anisette servers on Apple's macOS ADI library, in the order SideInstaller's
 /// Auto tries them: lillq's pool (`POOL`), then the others
@@ -99,11 +99,9 @@ pub async fn sign_in(args: &Args) -> Result<Session> {
     // Before this sign-in saves a token, so an account new here is said to
     // be kept.
     start_list(&args.home, &storage);
-    let apple_id = match args
-        .apple_id
-        .clone()
-        .or_else(|| std::env::var("SIBOOT_APPLE_ID").ok())
-    {
+    let requested = web::page().is_some_and(|page| page.take_account_switch());
+    let explicit = args.apple_id.clone().or_else(|| std::env::var("SIBOOT_APPLE_ID").ok());
+    let apple_id = match preferred_account(&args.home, explicit, args.choose_account || requested) {
         Some(id) => id,
         None => which_account(&args.home, &storage).unwrap_or_default(),
     };
@@ -269,6 +267,22 @@ fn ask_password() -> Result<String> {
 }
 
 // ------------------------------------------------- remembered Apple Accounts
+
+/// Optional switching stays available while the connection is prepared. Once
+/// sign-in starts, the selected identity cannot change underneath signing.
+pub fn offer_account_switch(args: &Args) {
+    if args.command != Command::All { return; }
+    start_list(&args.home, &args.home.join("isideload"));
+    if let Some(page) = web::page() {
+        page.offer_account_switch(!args.choose_account && args.apple_id.is_none()
+            && std::env::var("SIBOOT_APPLE_ID").is_err() && !saved::list(&args.home).is_empty());
+    }
+}
+
+fn preferred_account(home: &Path, explicit: Option<String>, choose: bool) -> Option<String> {
+    if choose { return None; }
+    explicit.or_else(|| saved::list(home).into_iter().next())
+}
 
 /// The Apple Account to sign in with when none was given: one of those saved,
 /// picked from a menu that can also forget one, or typed. None when the user
@@ -1186,6 +1200,23 @@ mod tests {
         assert!(remember_account(&home, "someone@example.com"));
         assert!(!remember_account(&home, "someone@example.com"));
         assert_eq!(saved::list(&home), ["someone@example.com"]);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_repeat_install_uses_the_last_successful_account_without_a_picker() {
+        let home = store("automatic-account");
+        assert_eq!(preferred_account(&home, None, false), None);
+        remember_account(&home, "first@example.com");
+        assert_eq!(preferred_account(&home, None, false).as_deref(), Some("first@example.com"));
+        remember_account(&home, "second@example.com");
+        assert_eq!(preferred_account(&home, None, false).as_deref(), Some("second@example.com"));
+        assert_eq!(preferred_account(&home, Some("explicit@example.com".into()), false).as_deref(),
+                   Some("explicit@example.com"));
+        assert_eq!(preferred_account(&home, None, true), None);
+        assert_eq!(saved::list(&home), ["second@example.com", "first@example.com"]);
+        saved::forget(&home, "second@example.com").unwrap();
+        assert_eq!(preferred_account(&home, None, false).as_deref(), Some("first@example.com"));
         std::fs::remove_dir_all(&home).unwrap();
     }
 
