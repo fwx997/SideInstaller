@@ -25,7 +25,8 @@ fn helper_install_prepare_restore_round_trip() {
             .block_on(round_trip(&mode));
         return;
     }
-    for mode in ["install-before-check", "missing-without-callback", "native-launch-refused"] {
+    for mode in ["installed-helper", "missing-helper", "missing-without-callback", "incompatible-helper", "native-launch-refused",
+        "immediate-manual", "immediate-add", "retry-late", "sharing-verified", "blocked-launch"] {
         let mut child = Command::new(std::env::current_exe().unwrap()).args(["--exact", TEST, "--nocapture"])
             .env(CHILD, mode).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(75);
@@ -52,7 +53,10 @@ async fn round_trip(mode: &str) {
     archive.start_file(HELPER_MEMBER, zip::write::SimpleFileOptions::default()).unwrap();
     archive.write_all(b"AEA1signed-shortcut-fixture").unwrap();
     archive.finish().unwrap();
-    if mode == "native-launch-refused" { std::fs::write(home.join("installed"), "yes").unwrap(); }
+    if matches!(mode, "installed-helper" | "native-launch-refused" | "retry-late" | "sharing-verified") {
+        std::fs::write(home.join("installed"), "yes").unwrap();
+    }
+    if mode == "incompatible-helper" { std::fs::write(home.join("installed"), "outdated").unwrap(); }
     std::env::set_var("SIBOOT_MINIS_BIN", &bin);
     let url = web::start().unwrap();
     ui::plan(&["连接设备"], 1);
@@ -60,6 +64,17 @@ async fn round_trip(mode: &str) {
     let _driver = PageDriver(Command::new("python3").arg("-c").arg(include_str!("../tests/network_helper_page.py"))
         .args([url.as_str(), home.to_str().unwrap()]).stdin(Stdio::null()).spawn().unwrap());
     initialize(home, ipa.to_str()).await.unwrap();
+    let started = Instant::now();
+    if mode == "immediate-manual" {
+        assert!(!ensure_ready().await.unwrap());
+        wait_for_file(&home.join("expired-check")).await;
+        assert!(started.elapsed() < CHECK_WAIT);
+        assert_eq!(std::fs::read_to_string(home.join("helper-calls")).unwrap(), "check\n");
+        assert!(!has_pending() && !home.join("airplane").exists());
+        assert!(REQUEST.lock().unwrap().is_none());
+        assert!(INSTALL_HANDOFF.lock().unwrap().is_none());
+        return;
+    }
 
     // The service starts only after the helper has actually prepared the radio.
     let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -81,13 +96,19 @@ async fn round_trip(mode: &str) {
     restore().await.unwrap();
     assert!(!has_pending() && !home.join("airplane").exists());
     let calls = std::fs::read_to_string(home.join("helper-calls")).unwrap();
-    let expected = if mode == "missing-without-callback" {
+    let needs_setup = matches!(mode, "missing-helper" | "missing-without-callback" | "incompatible-helper" |
+        "immediate-add" | "sharing-verified" | "blocked-launch");
+    let expected = if needs_setup {
         "check\ninstall\ncheck\ntunnel-prepare\ntunnel-restore\n"
-    } else if mode == "install-before-check" {
-        "install\ncheck\ntunnel-prepare\ntunnel-restore\n"
-    } else { "check\ntunnel-prepare\ntunnel-restore\n" };
+    } else if mode == "retry-late" { "check\ncheck\ntunnel-prepare\ntunnel-restore\n" }
+    else { "check\ntunnel-prepare\ntunnel-restore\n" };
     assert_eq!(calls, expected);
-    assert_eq!(std::fs::read_to_string(home.join("initial-choice")).unwrap(), "before-launch");
+    assert_eq!(std::fs::read_to_string(home.join("initial-choice")).unwrap(), "available-during-check");
+    assert_eq!(home.join("setup-choice").exists(), needs_setup);
+    if mode == "blocked-launch" { assert!(started.elapsed() < Duration::from_secs(25)); }
+    if matches!(mode, "immediate-add" | "retry-late") { assert!(home.join("expired-check").exists()); }
+    let tokens = std::fs::read_to_string(home.join("helper-tokens")).unwrap();
+    assert_eq!(tokens.lines().count(), tokens.lines().collect::<std::collections::HashSet<_>>().len());
     assert_eq!(std::fs::read_to_string(home.join("pairing")).unwrap(), "saved pairing fixture");
     assert_eq!(std::fs::read_to_string(home.join("certificate.p12")).unwrap(), "saved certificate fixture");
     assert!(REQUEST.lock().unwrap().is_none());
@@ -96,4 +117,10 @@ async fn round_trip(mode: &str) {
     assert!(HELPER_BYTES.lock().unwrap().is_none());
     let expired = std::fs::read_to_string(home.join("export-url")).unwrap();
     assert_eq!(reqwest::get(expired).await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+async fn wait_for_file(path: &Path) {
+    timeout(Duration::from_secs(3), async {
+        while !path.exists() { sleep(Duration::from_millis(20)).await; }
+    }).await.unwrap();
 }

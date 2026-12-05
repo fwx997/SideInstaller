@@ -123,6 +123,7 @@ body:not(.details) .step[data-state=done] .item.ok{display:none}
 .ready-step::before{counter-increment:ready; content:counter(ready); flex:none; display:grid; place-items:center; width:22px; height:22px; margin-top:-1px; border-radius:50%; background:var(--control-hover); color:var(--text-2); font-size:13px; font-weight:600}
 .ready-notes{margin-top:10px}
 .ready-note{padding:2px 0 2px 32px; font-size:14px; color:var(--text-2)}
+.ready-note:empty{display:none}
 /* No numbered steps above them (Mobile Data Mode's offer): no indent to line up with. */
 .ready-steps:empty{display:none}
 .ready-steps:empty + .ready-notes{margin-top:12px}
@@ -395,6 +396,10 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
   let handoffEl = null;
   function handoff(e) {
     handoffEnd();
+    if (asking && asking.automatic) {
+      asking.handoff = { id: e.id, url: e.url };
+      return;
+    }
     handoffEl = make("div", "actions");
     handoffEl.dataset.id = e.id;
     const link = make("a", "button secondary", e.label);
@@ -406,6 +411,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
   }
 
   function handoffEnd(id) {
+    if (asking && asking.handoff && (!id || asking.handoff.id === id)) delete asking.handoff;
     if (!handoffEl || (id && handoffEl.dataset.id !== id)) return;
     handoffEl.remove();
     handoffEl = null;
@@ -429,7 +435,6 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
         notice.textContent = "当前 Open Minis 不支持文件分享，请选择手动连接。";
         return;
       }
-      notice.textContent = "安装时将打开系统分享面板，可用“快捷指令”打开或保存到“文件”。";
       control.dataset.unavailable = "false";
       control.disabled = false;
       control.onclick = () => shareFileChoice(e, file, notice);
@@ -450,6 +455,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
       busy(false);
       notice.textContent = error.name === "AbortError" ? "已取消分享，可重试或选择手动连接。"
         : "分享失败，请重试或选择手动连接。";
+      continueChoice(e);
     }
   }
 
@@ -520,11 +526,14 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     const control = button(option, "choice", "button");
     li.append(control);
     if (e.file && e.file.index === index) {
-      const notice = make("p", "ready-note", "正在准备本地快捷指令…");
+      const notice = make("p", "ready-note");
       notice.setAttribute("role", "status");
       li.append(notice);
       prepareFileChoice(e, control, notice);
-    } else control.onclick = () => send({ index });
+    } else control.onclick = () => {
+      if (e.automatic && index === 0 && e.handoff) location.href = e.handoff.url;
+      else send({ index });
+    };
     return li;
   }
 
@@ -644,6 +653,17 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     askEl.textContent = "";
   }
 
+  function continueChoice(e) {
+    if (asking === e && e.automatic && e.ready && askEl.getAttribute("aria-busy") !== "true") send({ automatic: true });
+  }
+
+  function choiceUpdate(e) {
+    if (!asking || asking.id !== e.id || !asking.automatic) return;
+    if (e.title) askEl.querySelector(".ask-title").textContent = e.title;
+    asking.ready = e.ready;
+    continueChoice(asking);
+  }
+
   function busy(on) {
     if (on) askEl.setAttribute("aria-busy", "true");
     else askEl.removeAttribute("aria-busy");
@@ -699,6 +719,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
       case "finish": finish(e); break;
       case "failure": failure(e); break;
       case "ask": ask(e); break;
+      case "choice_update": choiceUpdate(e); break;
       case "pin": pin(e); break;
       case "pin_end": pinEnd(); break;
       case "guide": guide(e); break;
@@ -714,6 +735,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     source.addEventListener("ping", (m) => heardAt(JSON.parse(m.data).at));
     source.onopen = () => {
       if (bannerWhy === "quiet") banner("");
+      if (asking) continueChoice(asking);
     };
     // The browser tries again by itself, every second (the stream's retry).
     source.onerror = () => {
@@ -727,6 +749,7 @@ footer{display:flex; align-items:center; justify-content:space-between; gap:12px
     const s = steps[active];
     if (s && !ended) s.time.textContent = clock(now() - s.startedAt);
     if (ended) return;
+    if (asking && Date.now() - lastHeard <= 15000) continueChoice(asking);
     if (Date.now() - lastHeard > 15000) {
       banner(heard
         ? "siboot 暂未响应，iOS 可能已暂停后台的 Open Minis。请返回 Open Minis 继续。"

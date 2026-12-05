@@ -29,6 +29,7 @@ async function answer(page, action, expected) {
 async function checkPage(browser, name, viewport) {
   const page = await browser.newPage({ viewport });
   const errors = [], actions = [];
+  let rejectAnswer = false;
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
     window.helperShares = [];
@@ -39,7 +40,8 @@ async function checkPage(browser, name, viewport) {
       if (window.shareMode === 'cancel') return Promise.reject(new DOMException('Cancelled', 'AbortError'));
       if (window.shareMode === 'fail') return Promise.reject(new Error('Share rejected'));
       const file = value.files[0];
-      return file.text().then(data => window.helperShares.push({ name: file.name, data }));
+      const finished = window.shareMode === 'pending' ? new Promise(resolve => window.finishShare = resolve) : Promise.resolve();
+      return finished.then(() => file.text()).then(data => window.helperShares.push({ name: file.name, data }));
     } });
     window.EventSource = class {
       constructor(url) { this.url = url; this.closed = false; window.fixtureStream = this; }
@@ -53,8 +55,13 @@ async function checkPage(browser, name, viewport) {
       actions.push({ path: url.pathname, method: request.method() });
       return route.fulfill({ contentType: 'application/octet-stream', body: 'AEA1signed-shortcut-fixture' });
     }
+    if (url.pathname.endsWith('/check-launch')) {
+      actions.push({ path: url.pathname, method: request.method() });
+      return route.fulfill({ status: 204 });
+    }
     if (url.pathname.endsWith('/answer') || url.pathname.endsWith('/stop')) {
       actions.push({ path: url.pathname, fields: request.postDataJSON() });
+      if (url.pathname.endsWith('/answer') && rejectAnswer) return route.abort();
       return route.fulfill({ contentType: 'application/json', body: '{}' });
     }
     return route.fulfill({ contentType: 'text/html; charset=utf-8', body: markup });
@@ -134,15 +141,39 @@ async function checkPage(browser, name, viewport) {
     assert.equal(await page.locator('.guide').count(), 0);
     assert.equal(await page.getByRole('button', { name: '尝试蜂窝数据模式', exact: true }).count(), 0);
     assert(!/下面的步骤|下方提示/.test(await page.locator('body').textContent()));
+    await emit(page, { t: 'status', text: '正在检测网络助手' });
+    const helperURL = 'shortcuts://x-callback-url/run-shortcut?name=example&input=text';
+    const activeCheckURL = 'https://siboot.test/check-launch';
     const localFile = { index: 1, url: 'helper/install-1/NetworkAssistant.shortcut', filename: '三合一网络助手.shortcut' };
     await emit(page, {
-      t: 'ask', id: 100, kind: 'choose', question: '三合一网络助手',
+      t: 'ask', id: 100, kind: 'choose', question: '三合一网络助手', automatic: true,
       options: ['打开快捷指令', '安装快捷指令', '手动连接'], file: localFile,
     });
+    await emit(page, { t: 'handoff', id: 'automatic-check', label: '打开网络助手', url: activeCheckURL });
+    assert.equal(await page.locator('#ask button').count(), 3, 'All choices must be available during the automatic check');
+    assert.equal(await page.getByRole('link', { name: '打开网络助手' }).count(), 0, 'Checking must reuse the existing Open button');
+    assert.equal(await page.locator('.step[data-state=active] .line').textContent(), '正在检测网络助手');
+    await page.screenshot({ path: path.join(output, 'siboot-' + name + '-helper-check.png'), fullPage: true });
     const install = page.getByRole('button', { name: '安装快捷指令', exact: true });
+    assert.equal(await page.locator('#ask .ready-note').isHidden(), true,
+      'Preparing a helper file must not add explanatory text');
     await page.waitForFunction(() => [...document.querySelectorAll('#ask button')].some(b => b.textContent === '安装快捷指令' && !b.disabled));
+    assert.equal(await page.locator('#ask .ready-note').isHidden(), true,
+      'A ready install button must not show a persistent explanation');
     const prefetched = actions.filter(action => action.path.endsWith('/NetworkAssistant.shortcut')).length;
     const previousAnswers = actions.filter(action => action.path.endsWith('/answer')).length;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const launch = page.waitForRequest(value => value.url() === activeCheckURL);
+      await page.getByRole('button', { name: '打开快捷指令', exact: true }).click();
+      await launch;
+    }
+    assert.equal(actions.filter(action => action.path.endsWith('/answer')).length, previousAnswers,
+      'Opening an active check must reuse its callback instead of starting another request');
+    await emit(page, { t: 'handoff_end', id: 'stale-check' });
+    const initialTime = await page.locator('.step[data-state=active] .time').textContent();
+    await page.waitForFunction(before => document.querySelector('.step[data-state=active] .time').textContent !== before, initialTime);
+    assert.equal(actions.filter(action => action.path.endsWith('/answer')).length, previousAnswers,
+      'The choices stay responsive while elapsed time advances and checking runs');
     await page.evaluate(() => window.shareMode = 'cancel');
     await install.click();
     await page.getByText('已取消分享，可重试或选择手动连接。', { exact: true }).waitFor();
@@ -151,15 +182,24 @@ async function checkPage(browser, name, viewport) {
     await install.click();
     await page.getByText('分享失败，请重试或选择手动连接。', { exact: true }).waitFor();
     assert.equal(actions.filter(action => action.path.endsWith('/answer')).length, previousAnswers);
+    await page.evaluate(() => window.shareMode = 'pending');
+    await answer(page, async () => {
+      await install.click();
+      await emit(page, { t: 'choice_update', id: 100, ready: true });
+      assert.equal(actions.filter(action => action.path.endsWith('/answer')).length, previousAnswers,
+        'A verified helper cannot advance while the user is sharing its installation');
+      assert.equal(await page.locator('#ask').isVisible(), true);
+      await page.evaluate(() => window.finishShare());
+    }, { id: 100, index: 1 });
+    await emit(page, { t: 'handoff_end', id: 'automatic-check' });
     await page.evaluate(() => window.shareMode = 'ok');
-    await answer(page, () => install.click(), { id: 100, index: 1 });
     assert.equal(actions.filter(action => action.path.endsWith('/NetworkAssistant.shortcut')).length, prefetched,
       'The install click must share the already loaded file without another request');
     assert.deepEqual(await page.evaluate(() => window.helperShares[0]),
       { name: '三合一网络助手.shortcut', data: 'AEA1signed-shortcut-fixture' });
     assert.equal(await page.getByRole('button', { name: '导出快捷指令', exact: true }).count(), 0);
     await emit(page, {
-      t: 'ask', id: 10, kind: 'choose', question: '三合一网络助手',
+      t: 'ask', id: 10, kind: 'choose', question: '三合一网络助手', automatic: true,
       options: ['打开快捷指令', '安装快捷指令', '手动连接'], file: localFile,
     });
     await page.getByRole('button', { name: '安装快捷指令', exact: true }).waitFor();
@@ -168,7 +208,6 @@ async function checkPage(browser, name, viewport) {
     assert.equal(await page.getByRole('link', { name: '打开网络助手' }).count(), 0);
     await page.screenshot({ path: path.join(output, 'siboot-' + name + '-helper-start.png'), fullPage: true });
     await answer(page, () => page.getByRole('button', { name: '打开快捷指令', exact: true }).click(), { id: 10, index: 0 });
-    const helperURL = 'shortcuts://x-callback-url/run-shortcut?name=example&input=text';
     await emit(page, { t: 'handoff', id: 'check-1', label: '打开网络助手', url: helperURL });
     assert.equal(await page.getByRole('link', { name: '打开网络助手' }).getAttribute('href'), helperURL);
     await emit(page, { t: 'handoff_end', id: 'stale-id' });
@@ -176,12 +215,13 @@ async function checkPage(browser, name, viewport) {
     await emit(page, { t: 'handoff_end', id: 'check-1' });
     assert.equal(await page.getByRole('link', { name: '打开网络助手' }).count(), 0);
     await emit(page, {
-      t: 'ask', id: 11, kind: 'choose', question: '未收到网络助手响应',
-      options: ['安装快捷指令', '重新检测', '手动连接'], file: { ...localFile, index: 0 },
+      t: 'ask', id: 11, kind: 'choose', question: '三合一网络助手', automatic: true,
+      options: ['打开快捷指令', '安装快捷指令', '手动连接'], file: localFile,
     });
+    await emit(page, { t: 'choice_update', id: 11, title: '未收到网络助手响应', ready: false });
     assert.equal(await page.locator('.guide').count(), 0);
     await page.screenshot({ path: path.join(output, 'siboot-' + name + '-helper-choice.png'), fullPage: true });
-    await answer(page, () => page.getByRole('button', { name: '安装快捷指令', exact: true }).click(), { id: 11, index: 0 });
+    await answer(page, () => page.getByRole('button', { name: '安装快捷指令', exact: true }).click(), { id: 11, index: 1 });
     await page.waitForFunction(() => window.helperShares.length === 2);
     assert.deepEqual(await page.evaluate(() => window.helperShares[1]),
       { name: '三合一网络助手.shortcut', data: 'AEA1signed-shortcut-fixture' });
@@ -198,20 +238,31 @@ async function checkPage(browser, name, viewport) {
     assert.equal(await page.locator('.guide').count(), 0);
     await page.getByText('网络助手已就绪', { exact: true }).waitFor();
     await emit(page, {
-      t: 'ask', id: 13, kind: 'choose', question: '未收到网络助手响应',
-      options: ['安装快捷指令', '重新检测', '手动连接'],
+      t: 'ask', id: 13, kind: 'choose', question: '三合一网络助手', automatic: true,
+      options: ['打开快捷指令', '安装快捷指令', '手动连接'], file: localFile,
     });
-    await answer(page, () => page.getByRole('button', { name: '重新检测', exact: true }).click(), { id: 13, index: 1 });
+    await emit(page, { t: 'choice_update', id: 11, ready: true });
+    assert.equal(await page.locator('#ask').getAttribute('aria-busy'), null, 'Stale checks cannot answer a new choice');
+    await answer(page, () => emit(page, { t: 'choice_update', id: 13, ready: true }), { id: 13, automatic: true });
     await emit(page, {
-      t: 'ask', id: 14, kind: 'choose', question: '未收到网络助手响应',
-      options: ['安装快捷指令', '重新检测', '手动连接'], file: { ...localFile, index: 0, url: '' },
+      t: 'ask', id: 130, kind: 'choose', question: '三合一网络助手', automatic: true,
+      options: ['打开快捷指令', '安装快捷指令', '手动连接'], file: localFile,
+    });
+    rejectAnswer = true;
+    await emit(page, { t: 'choice_update', id: 130, ready: true });
+    await page.getByText('无法连接 siboot。请确认 Open Minis 仍处于打开状态，安装器在其终端中运行。', { exact: true }).waitFor();
+    rejectAnswer = false;
+    await answer(page, () => page.evaluate(() => window.fixtureStream.onopen()), { id: 130, automatic: true });
+    await emit(page, {
+      t: 'ask', id: 14, kind: 'choose', question: '三合一网络助手', automatic: true,
+      options: ['打开快捷指令', '安装快捷指令', '手动连接'], file: { ...localFile, url: '' },
     });
     assert.equal(await install.isDisabled(), true);
     await page.getByText('安装包内的网络助手不可用，请重新准备完整安装包或选择手动连接。', { exact: true }).waitFor();
     await answer(page, () => page.getByRole('button', { name: '手动连接', exact: true }).click(), { id: 14, index: 2 });
     await page.evaluate(() => window.shareMode = 'unsupported');
     await emit(page, {
-      t: 'ask', id: 15, kind: 'choose', question: '三合一网络助手',
+      t: 'ask', id: 15, kind: 'choose', question: '三合一网络助手', automatic: true,
       options: ['打开快捷指令', '安装快捷指令', '手动连接'], file: localFile,
     });
     await page.getByText('当前 Open Minis 不支持文件分享，请选择手动连接。', { exact: true }).waitFor();

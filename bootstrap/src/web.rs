@@ -173,6 +173,38 @@ pub struct Server {
     shared: Arc<Shared>,
 }
 
+/// A setup choice polled alongside an async operation, with no waiter thread.
+pub struct PendingChoice {
+    shared: Arc<Shared>,
+    id: u64,
+}
+
+impl PendingChoice {
+    pub fn answer(&self) -> Option<Value> {
+        let state = self.shared.lock();
+        if state.asking != Some(self.id) { return None; }
+        state.answer.clone()
+    }
+
+    pub fn update(&self, title: Option<&str>, ready: bool) {
+        let mut state = self.shared.lock();
+        if state.asking != Some(self.id) { return; }
+        state.automatic_choice = Some((self.id, ready));
+        self.shared.push(&mut state, json!({"t": "choice_update", "id": self.id, "title": title, "ready": ready}));
+    }
+}
+
+impl Drop for PendingChoice {
+    fn drop(&mut self) {
+        let mut state = self.shared.lock();
+        if state.asking != Some(self.id) { return; }
+        state.asking = None;
+        state.answer = None;
+        state.automatic_choice = None;
+        self.shared.push(&mut state, json!({"t": "answered", "id": self.id}));
+    }
+}
+
 struct Shared {
     key: String,
     port: u16,
@@ -190,6 +222,7 @@ struct State {
     /// The question waiting for the page, and its answer once given.
     asking: Option<u64>,
     answer: Option<Value>,
+    automatic_choice: Option<(u64, bool)>,
     questions: u64,
     /// The event streams open now, and how many events each has sent.
     streams: HashMap<u64, usize>,
@@ -275,6 +308,7 @@ impl Server {
         question["id"] = json!(id);
         state.asking = Some(id);
         state.answer = None;
+        state.automatic_choice = None;
         shared.push(&mut state, question);
         let answer = loop {
             if let Some(answer) = state.answer.take() {
@@ -367,10 +401,17 @@ impl Server {
             "canGoBack": can_go_back}), options.len())
     }
 
-    /// One option shares a preloaded local file before submitting its answer.
-    pub fn choose_with_file(&self, title: &str, options: &[String], index: usize, url: &str, filename: &str) -> Option<usize> {
-        self.choose_options(json!({"kind": "choose", "question": title, "options": options,
-            "canGoBack": false, "file": {"index": index, "url": url, "filename": filename}}), options.len())
+    pub fn begin_choice_with_file(&self, title: &str, options: &[&str], index: usize, url: &str, filename: &str) -> PendingChoice {
+        let mut state = self.shared.lock();
+        state.questions += 1;
+        let id = state.questions;
+        state.asking = Some(id);
+        state.answer = None;
+        state.automatic_choice = Some((id, false));
+        self.shared.push(&mut state, json!({"t": "ask", "id": id, "kind": "choose", "question": title,
+            "options": options, "canGoBack": false, "automatic": true,
+            "file": {"index": index, "url": url, "filename": filename}}));
+        PendingChoice { shared: Arc::clone(&self.shared), id }
     }
 
     fn choose_options(&self, question: Value, count: usize) -> Option<usize> {
@@ -677,7 +718,14 @@ fn answer(shared: &Shared, stream: &TcpStream, request: &Request) -> io::Result<
     };
     let taken = {
         let mut state = shared.lock();
-        if state.asking == Some(id) && state.answer.is_none() {
+        let valid = match state.automatic_choice {
+            Some((choice, ready)) if choice == id => {
+                (given["automatic"] == true && ready) || given["cancel"] == true ||
+                    given["index"].as_u64().is_some_and(|index| index < 3)
+            }
+            _ => true,
+        };
+        if valid && state.asking == Some(id) && state.answer.is_none() {
             state.answer = Some(given);
             shared.changed.notify_all();
             true
@@ -1247,6 +1295,30 @@ mod tests {
             json!({"cancel": true}),
         );
         assert!(!confirmed.join().unwrap(), "cancelling is no");
+    }
+
+    #[test]
+    fn concurrent_choice_accepts_one_answer_and_only_verified_automatic_answers() {
+        let server = served();
+        let choice = server.begin_choice_with_file("helper", &["open", "install", "manual"], 1, "local", "helper.shortcut");
+        assert_eq!(reply(&server, choice.id, json!({"automatic": true})), 409);
+        assert_eq!(reply(&server, choice.id, json!({"index": 3})), 409);
+        assert_eq!(reply(&server, choice.id + 1, json!({"index": 2})), 409);
+        choice.update(None, true);
+        assert!(choice.answer().is_none(), "verification cannot choose while the page may be sharing");
+        assert_eq!(reply(&server, choice.id, json!({"index": 1})), 204);
+        assert_eq!(reply(&server, choice.id, json!({"automatic": true})), 409);
+        assert_eq!(choice.answer().unwrap()["index"], 1);
+        assert_eq!(reply(&server, choice.id, json!({"index": 2})), 409, "reading must not reopen the answer slot");
+        let expired = choice.id;
+        drop(choice);
+        assert!(server.shared.lock().asking.is_none());
+        assert_eq!(reply(&server, expired, json!({"index": 2})), 409);
+        let next = server.begin_choice_with_file("helper", &["open", "install", "manual"], 1, "local", "helper.shortcut");
+        next.update(None, true);
+        assert_eq!(reply(&server, expired, json!({"automatic": true})), 409);
+        assert_eq!(reply(&server, next.id, json!({"automatic": true})), 204);
+        assert_eq!(next.answer().unwrap()["automatic"], true);
     }
 
     #[test]

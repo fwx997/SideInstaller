@@ -163,7 +163,17 @@ async fn run(operation: &str) -> Outcome {
     let url = launch_url(&page.url(), operation, token);
     let _handoff = Handoff::show("打开网络助手", url.as_str());
     ui::detail(&format!("network helper launch requested: {operation}"));
+    if operation == "check" {
+        return timeout(CHECK_WAIT, async {
+            let opened = open_helper(&bridge, url.as_str()).await;
+            wait_for_helper(&bridge, opened, CHECK_WAIT).await
+        }).await.unwrap_or(Outcome::Unknown);
+    }
     let opened = open_helper(&bridge, url.as_str()).await;
+    wait_for_helper(&bridge, opened, WAIT).await
+}
+
+async fn wait_for_helper(bridge: &Bridge, opened: bool, limit: Duration) -> Outcome {
     let wait = async {
         loop {
             let result = REQUEST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|r| r.outcome.clone());
@@ -173,7 +183,6 @@ async fn run(operation: &str) -> Outcome {
             sleep(Duration::from_secs(1)).await;
         }
     };
-    let limit = if operation == "check" { CHECK_WAIT } else { WAIT };
     timeout(limit, wait).await.unwrap_or(if opened { Outcome::Unknown } else { Outcome::Rejected })
 }
 
@@ -212,8 +221,7 @@ async fn ensure_ready() -> Result<bool> {
         ui::detail(&format!("local network helper unavailable: {error}"));
     }).ok();
     let url = installation.as_ref().map(Installation::url).unwrap_or_default();
-    let ready = ensure_ready_with(initial_choice(&url), check_helper, add_helper,
-        |result| setup_choice(result, &url)).await?;
+    let ready = ensure_ready_with(|| check_with_choice(&url), add_helper).await?;
     VERIFIED.store(ready, Ordering::Relaxed);
     if ready { ui::ok("网络助手已就绪"); }
     Ok(ready)
@@ -226,47 +234,59 @@ async fn check_helper() -> Outcome {
     result
 }
 
-#[derive(Clone, Copy)]
-enum SetupAction { Add, Retry, Manual, Cancel }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SetupAction { Ready, Add, Retry, Manual, Cancel }
 
-fn initial_choice(url: &str) -> SetupAction {
-    let options = ["打开快捷指令", "安装快捷指令", "手动连接"].map(str::to_owned);
-    match ui::choose_with_file(NAME, &options, 1, url, "三合一网络助手.shortcut") {
-        Some(0) => SetupAction::Retry,
-        Some(1) => SetupAction::Add,
-        Some(2) => SetupAction::Manual,
-        _ => SetupAction::Cancel,
-    }
-}
-
-fn setup_choice(result: Outcome, url: &str) -> SetupAction {
-    let title = match result {
+fn setup_title(result: &Outcome) -> &'static str {
+    match result {
         Outcome::Missing => "仍未找到网络助手",
         Outcome::Incompatible => "网络助手需要更新",
         Outcome::Rejected => "无法打开快捷指令",
         _ => "未收到网络助手响应",
-    };
-    let options = ["安装快捷指令", "重新检测", "手动连接"].map(str::to_owned);
-    match ui::choose_with_file(title, &options, 0, url, "三合一网络助手.shortcut") {
-        Some(0) => SetupAction::Add,
-        Some(1) => SetupAction::Retry,
-        Some(2) => SetupAction::Manual,
-        _ => SetupAction::Cancel,
     }
 }
 
-/// Offer installation before any shortcut launch or timeout. After adding,
-/// verify the helper before continuing with any radio changes.
-async fn ensure_ready_with<C, CF, A, AF>(initial: SetupAction, mut check: C, mut add: A, choose: impl Fn(Outcome) -> SetupAction) -> Result<bool>
+async fn check_with_choice(url: &str) -> SetupAction {
+    let Some(page) = web::page() else { return SetupAction::Manual; };
+    let choice = page.begin_choice_with_file(NAME, &["打开快捷指令", "安装快捷指令", "手动连接"],
+        1, url, "三合一网络助手.shortcut");
+    let mut check = Box::pin(check_helper());
+    let mut checked = None;
+    loop {
+        if let Some(answer) = choice.answer() {
+            if answer["automatic"] == true && checked == Some(Outcome::Verified) { return SetupAction::Ready; }
+            if answer["cancel"] == true { return SetupAction::Cancel; }
+            match answer["index"].as_u64() {
+                Some(0) => return SetupAction::Retry,
+                Some(1) => return SetupAction::Add,
+                Some(2) => return SetupAction::Manual,
+                _ => {}
+            }
+        }
+        tokio::select! {
+            result = &mut check, if checked.is_none() => {
+                let ready = result == Outcome::Verified;
+                if result == Outcome::Cancelled { return SetupAction::Cancel; }
+                choice.update((!ready).then(|| setup_title(&result)), ready);
+                checked = Some(result);
+            }
+            _ = sleep(Duration::from_millis(50)) => {}
+        }
+    }
+}
+
+/// Choices remain available while checking. Each chosen action drops that
+/// check before starting another; installation always returns to verification.
+async fn ensure_ready_with<C, CF, A, AF>(mut choose: C, mut add: A) -> Result<bool>
 where
     C: FnMut() -> CF,
-    CF: Future<Output = Outcome>,
+    CF: Future<Output = SetupAction>,
     A: FnMut() -> AF,
     AF: Future<Output = bool>,
 {
-    let mut action = initial;
     loop {
-        match action {
+        match choose().await {
+            SetupAction::Ready => return Ok(true),
             SetupAction::Add => {
                 if !add().await { return Err(Fail::by_user("已取消添加网络助手。")); }
             }
@@ -274,10 +294,6 @@ where
             SetupAction::Manual => return Ok(false),
             SetupAction::Cancel => return Err(Fail::by_user("已取消网络助手设置。")),
         }
-        let result = check().await;
-        if result == Outcome::Verified { return Ok(true); }
-        if result == Outcome::Cancelled { return Err(Fail::by_user("已取消网络助手检测。")); }
-        action = choose(result);
     }
 }
 
@@ -416,22 +432,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initial_install_choice_adds_before_any_check_or_timeout() {
+    async fn install_choice_verifies_the_addition_before_continuing() {
         let installed = std::cell::Cell::new(false);
-        let ready = ensure_ready_with(SetupAction::Add,
-            || { assert!(installed.get(), "installation must precede the first check"); std::future::ready(Outcome::Verified) },
-            || { installed.set(true); std::future::ready(true) },
-            |_| panic!("a successful addition must continue")).await.unwrap();
+        let ready = ensure_ready_with(
+            || std::future::ready(if installed.get() { SetupAction::Ready } else { SetupAction::Add }),
+            || { installed.set(true); std::future::ready(true) }).await.unwrap();
         assert!(ready);
+        assert!(installed.get());
     }
 
     #[tokio::test]
-    async fn initial_manual_or_cancel_choice_never_opens_shortcuts() {
+    async fn failed_check_manual_or_cancel_choice_does_not_check_again_or_install() {
         for action in [SetupAction::Manual, SetupAction::Cancel] {
-            let result = ensure_ready_with(action,
-                || async { panic!("no helper launch before an explicit open choice") },
-                || async { panic!("no installation before an explicit install choice") },
-                |_| panic!("no follow-up prompt")).await;
+            let checks = std::cell::Cell::new(0);
+            let result = ensure_ready_with(
+                || { checks.set(checks.get() + 1); std::future::ready(action) },
+                || async { panic!("no installation before an explicit install choice") }).await;
+            assert_eq!(checks.get(), 1);
             match action {
                 SetupAction::Manual => assert!(!result.unwrap()),
                 SetupAction::Cancel => assert!(result.unwrap_err().by_user),
@@ -441,69 +458,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn installed_helper_continues_without_installation_or_prompt() {
-        let ready = ensure_ready_with(SetupAction::Retry, || std::future::ready(Outcome::Verified),
-            || async { panic!("an installed helper must not be added again") },
-            |_| panic!("an installed helper must continue directly")).await.unwrap();
+    async fn installed_helper_continues_without_installation() {
+        let ready = ensure_ready_with(|| std::future::ready(SetupAction::Ready),
+            || async { panic!("an installed helper must not be added again") }).await.unwrap();
         assert!(ready);
     }
 
     #[tokio::test]
     async fn missing_helper_requires_an_install_click_then_verifies_before_continuing() {
-        let mut outcomes = [Outcome::Missing, Outcome::Verified].into_iter();
+        let mut outcomes = [SetupAction::Add, SetupAction::Ready].into_iter();
         let mut additions = 0;
-        let ready = ensure_ready_with(SetupAction::Retry, || std::future::ready(outcomes.next().unwrap()),
-            || { additions += 1; std::future::ready(true) },
-            |seen| { assert_eq!(seen, Outcome::Missing); SetupAction::Add }).await.unwrap();
+        let ready = ensure_ready_with(|| std::future::ready(outcomes.next().unwrap()),
+            || { additions += 1; std::future::ready(true) }).await.unwrap();
         assert!(ready);
         assert_eq!(additions, 1);
         assert!(outcomes.next().is_none());
     }
 
     #[tokio::test]
-    async fn unconfirmed_check_can_install_and_resume_instead_of_falling_into_manual() {
-        for unconfirmed in [Outcome::Unknown, Outcome::Failed, Outcome::Incompatible, Outcome::Rejected] {
-            let mut outcomes = [unconfirmed.clone(), Outcome::Verified].into_iter();
-            let mut additions = 0;
-            let ready = ensure_ready_with(SetupAction::Retry, || std::future::ready(outcomes.next().unwrap()),
-                || { additions += 1; std::future::ready(true) },
-                |seen| { assert_eq!(seen, unconfirmed); SetupAction::Add }).await.unwrap();
-            assert!(ready);
-            assert_eq!(additions, 1);
-        }
-    }
-
-    #[tokio::test]
     async fn retry_does_not_reinstall_an_existing_helper() {
-        let mut outcomes = [Outcome::Unknown, Outcome::Verified].into_iter();
-        let ready = ensure_ready_with(SetupAction::Retry, || std::future::ready(outcomes.next().unwrap()),
-            || async { panic!("retry must not install") },
-            |_| SetupAction::Retry).await.unwrap();
+        let mut outcomes = [SetupAction::Retry, SetupAction::Ready].into_iter();
+        let ready = ensure_ready_with(|| std::future::ready(outcomes.next().unwrap()),
+            || async { panic!("retry must not install") }).await.unwrap();
         assert!(ready);
     }
 
     #[tokio::test]
     async fn unsuccessful_addition_does_not_loop_or_report_success() {
         let mut additions = 0;
-        let stopped = ensure_ready_with(SetupAction::Add, || std::future::ready(Outcome::Missing),
-            || { additions += 1; std::future::ready(true) },
-            |_| SetupAction::Cancel).await.unwrap_err();
+        let mut outcomes = [SetupAction::Add, SetupAction::Cancel].into_iter();
+        let stopped = ensure_ready_with(|| std::future::ready(outcomes.next().unwrap()),
+            || { additions += 1; std::future::ready(true) }).await.unwrap_err();
         assert!(stopped.by_user);
         assert_eq!(additions, 1);
     }
 
     #[tokio::test]
     async fn manual_connection_requires_an_explicit_choice_and_cancel_stops() {
-        let manual = ensure_ready_with(SetupAction::Retry, || std::future::ready(Outcome::Unknown),
-            || async { panic!("manual selection must not install") },
-            |_| SetupAction::Manual).await.unwrap();
+        let manual = ensure_ready_with(|| std::future::ready(SetupAction::Manual),
+            || async { panic!("manual selection must not install") }).await.unwrap();
         assert!(!manual);
-        let cancelled = ensure_ready_with(SetupAction::Retry, || std::future::ready(Outcome::Cancelled),
-            || async { panic!("cancel must not install") },
-            |_| panic!("cancel must not open another prompt")).await.unwrap_err();
+        let cancelled = ensure_ready_with(|| std::future::ready(SetupAction::Cancel),
+            || async { panic!("cancel must not install") }).await.unwrap_err();
         assert!(cancelled.by_user);
-        let cancelled_add = ensure_ready_with(SetupAction::Add, || async { panic!("cancel must not check") },
-            || std::future::ready(false), |_| panic!("cancel must not ask again")).await.unwrap_err();
+        let cancelled_add = ensure_ready_with(|| std::future::ready(SetupAction::Add),
+            || std::future::ready(false)).await.unwrap_err();
         assert!(cancelled_add.by_user);
     }
 

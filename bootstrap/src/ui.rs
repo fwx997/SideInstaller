@@ -1065,18 +1065,6 @@ pub fn choose(title: &str, options: &[String]) -> Option<usize> {
     choose_with_back(title, options, false)
 }
 
-/// A page choice that exports an already prepared local file on that click.
-pub fn choose_with_file(title: &str, options: &[String], index: usize, url: &str, filename: &str) -> Option<usize> {
-    let Some(page) = web::page() else {
-        let available = options.iter().enumerate().filter(|(i, _)| *i != index)
-            .map(|(_, option)| option.clone()).collect::<Vec<_>>();
-        return choose(title, &available).map(|i| if i < index { i } else { i + 1 });
-    };
-    let picked = page.choose_with_file(title, options, index, url, filename);
-    record_answer(title, picked.and_then(|i| options.get(i)).map(String::as_str));
-    picked
-}
-
 /// Expose a Back button only when the caller has an actual previous screen.
 pub fn choose_with_back(title: &str, options: &[String], can_go_back: bool) -> Option<usize> {
     let options = options.iter().map(|value| crate::zh::text(value).into_owned()).collect::<Vec<_>>();

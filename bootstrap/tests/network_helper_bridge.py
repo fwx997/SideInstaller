@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import sys
-from urllib.parse import parse_qs, urlsplit
+import time
+import http.client
+from urllib.parse import parse_qs, urlsplit, urlencode
 from urllib.request import urlopen
 
 home = Path(__file__).resolve().parent.parent
@@ -22,14 +24,27 @@ if opened:
         operation = supplied["operation"]
     with (home / "helper-calls").open("a") as out:
         out.write(operation + "\n")
+    callback = supplied["callback"]
+    assert urlsplit(callback).hostname == "127.0.0.1"
+    with (home / "helper-tokens").open("a") as out:
+        out.write(callback.split("/")[-2] + "\n")
+    calls = (home / "helper-calls").read_text()
+    if operation == "check" and calls == "check\n" and mode in ("immediate-manual", "immediate-add", "retry-late", "blocked-launch"):
+        (home / "checking").touch()
+        time.sleep(30)
+    if mode == "missing-helper" and not (home / "installed").exists():
+        error_url = urlsplit(query["x-error"][0])
+        connection = http.client.HTTPConnection(error_url.hostname, error_url.port, timeout=5)
+        connection.request("GET", error_url.path + "?" + urlencode({"errorMessage": "Shortcut not found"}))
+        assert connection.getresponse().status == 303
+        connection.close()
     if operation != "install" and (home / "installed").exists():
         if operation == "tunnel-prepare":
             (home / "airplane").touch()
             (home / "wifi-off").touch()
         if operation == "tunnel-restore":
             (home / "airplane").unlink(missing_ok=True)
-        callback = supplied["callback"]
-        assert urlsplit(callback).hostname == "127.0.0.1"
-        with urlopen(callback + "?result=lc-network-v1%3A" + operation, timeout=5) as response:
+        protocol = "lc-network-v0" if (home / "installed").read_text() == "outdated" else "lc-network-v1"
+        with urlopen(callback + "?result=" + protocol + "%3A" + operation, timeout=5) as response:
             assert response.status == 200
 print(json.dumps({"ok": True, "tool": "apple-open", "action": "open", "data": {"opened": opened}}))
