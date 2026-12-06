@@ -52,17 +52,36 @@ idevice = { git = "https://github.com/jkcoxson/idevice.git", rev = "7bd551c16c6d
 # rsd_*, lockdown_*, adapter_*) — the same surface StikDebug ships — instead of
 # re-implementing the threading-sensitive RSD tunnel by hand. Its `#[no_mangle]`
 # symbols are re-exported into our staticlib (see `extern crate` in lib.rs).
-# We do NOT enable its mdns-based remote_pairing host; our forked pairing.rs
-# advertises via Swift NetService to avoid the multicast entitlement.
+# Our forked pairing.rs advertises via Swift NetService; we do not call the
+# mdns-based pairing host. remote_pairing remains necessary for its tunnel API.
 # idevice-ffi is vendored under vendor/idevice-ffi; its README lists the local
 # changes (rlib-only crate-type, so the iOS *device* link works; a multi-host
 # tunnel dial with a classified failure kind). Its `idevice` dep points at the
 # same git rev as our direct dep above, so cargo unifies the single idevice
-# instance — no duplicate symbols. `full` features match the config StikDebug
-# ships, avoiding per-module feature-gate breakage.
+# instance — no duplicate symbols. Keep the services used by Swift and their
+# shared adapters explicit; unused FFI services do not need to be compiled.
 idevice-ffi = { path = "vendor/idevice-ffi", default-features = false, features = [
-  "full",
   "aws-lc",
+  "afc",
+  "amfi",
+  "core_device_proxy",
+  "crashreportcopymobile",
+  "cryptexd",
+  "debug_proxy",
+  "dvt",
+  "heartbeat",
+  "house_arrest",
+  "installation_proxy",
+  "location_simulation",
+  "misagent",
+  "mobile_image_mounter",
+  "pair",
+  "remote_pairing",
+  "rsd",
+  "tcp",
+  "tunnel_tcp_stack",
+  "usbmuxd",
+  "xpc",
 ] }
 
 # Apple ID auth + dev cert/App ID/profile + on-device IPA signing. We only call
@@ -151,3 +170,4 @@ apple-codesign-quick = { path = "vendor/apple-codesign-quick" }
 [profile.release]
 opt-level = 3
 lto = "thin"
+codegen-units = 1

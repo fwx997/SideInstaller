@@ -96,10 +96,19 @@ here makes that run resolve `vendor/idevice` too. In rust-core's build only the
 workspace root's patches count, and they name the same folder, so nothing else
 changes. `Cargo.lock` here follows: `idevice` from the path, jktcp 0.1.8.
 
+**8. `Cargo.toml` — explicit runtime features and usbmuxd's dependency.**
+
+The iOS consumer selects the FFI services used by Swift instead of `full`.
+Tokio retains networking, files, synchronization, timers, macros and I/O
+utilities; this crate does not use process, signal or standard-input handling.
+`usbmuxd` declares `dep:futures` directly because `src/usbmuxd.rs` imports it,
+independently of the optional `core_device` service. The separate bootstrap
+keeps its own runtime features for process and signal management.
+
 ## Re-vendoring
 
 None of changes 1–4 is upstream as of `master` @ `8970209` (2026-10-27); 5 and 6
 are from `master` @ `c8fff6d` (2026-11-22). Re-vendor from the same revision as
-`vendor/idevice`, keep changes 1, 2 and 7 or the build breaks, and carry change
+`vendor/idevice`, keep changes 1, 2, 7 and 8 or the build breaks, and carry change
 4 over or the Swift side stops compiling. Regenerate `idevice.h` and copy it to
 `rust-core/include/` afterwards.
