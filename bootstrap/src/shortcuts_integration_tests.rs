@@ -27,7 +27,10 @@ fn helper_install_prepare_restore_round_trip() {
     }
     for mode in ["installed-helper", "missing-helper", "missing-without-callback", "incompatible-helper", "native-launch-refused",
         "immediate-manual", "immediate-add", "retry-late", "sharing-verified", "blocked-launch",
-        "wifi-stale-recovery", "wifi-unavailable-service", "wired-stale-recovery", "unknown-network", "cellular-to-wifi"] {
+        "wifi-stale-recovery", "wifi-unavailable-service", "wifi-first-pairing", "wifi-search-timeout",
+        "wifi-moved-service", "wifi-pairing-handshake",
+        "wired-stale-recovery", "unknown-network", "cellular-to-wifi", "cellular-to-wifi-before-prepare",
+        "cellular-unavailable-service"] {
         let mut child = Command::new(std::env::current_exe().unwrap()).args(["--exact", TEST, "--nocapture"])
             .env(CHILD, mode).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(75);
@@ -60,7 +63,8 @@ async fn round_trip(mode: &str) {
     archive.start_file(HELPER_MEMBER, zip::write::SimpleFileOptions::default()).unwrap();
     archive.write_all(b"AEA1signed-shortcut-fixture").unwrap();
     archive.finish().unwrap();
-    if matches!(mode, "installed-helper" | "native-launch-refused" | "retry-late" | "sharing-verified" | "cellular-to-wifi") {
+    if matches!(mode, "installed-helper" | "native-launch-refused" | "retry-late" | "sharing-verified" |
+        "cellular-to-wifi" | "cellular-to-wifi-before-prepare" | "cellular-unavailable-service") {
         std::fs::write(home.join("installed"), "yes").unwrap();
     }
     if mode == "incompatible-helper" { std::fs::write(home.join("installed"), "outdated").unwrap(); }
@@ -78,10 +82,38 @@ async fn round_trip(mode: &str) {
         let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = reservation.local_addr().unwrap();
         drop(reservation);
-        let mut device = crate::preflight::Device::isolated(addr);
-        assert_eq!(device.look_for_recovery(true).await.unwrap(), None);
-        assert_eq!(device.recover_mobile_data(true).await.unwrap(), None);
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = other.local_addr().unwrap().port();
+        drop(other);
+        let mut device = if mode == "wifi-search-timeout" {
+            crate::preflight::tests::incomplete_device(addr, port)
+        } else { crate::preflight::Device::isolated(addr) };
+        // The same entry as preflight::run, including its final stop decision.
+        // A saved pairing and a missing service used to stop Wi-Fi here.
+        device.prepare_pairing(crate::Command::All, mode != "wifi-first-pairing", None).await.unwrap();
+        assert_eq!(device.answered(), None);
+        if mode == "wifi-search-timeout" { assert!(device.missed().contains("search reached")); }
+        // Diagnostic failure is still reported; it must not open the helper.
+        assert!(device.prepare_pairing(crate::Command::Check, true, None).await.is_err());
+        assert!(crate::pairing::can_pair_here(&Bridge::from_env()).await.is_ok());
+        if mode == "wifi-pairing-handshake" {
+            crate::pairing::tests::pair_after_missing_service(home).await;
+        }
+        // Once pairing starts the listener, the ordinary path can discover it.
+        let service = tokio::net::TcpListener::bind(if mode == "wifi-moved-service" {
+            "127.0.0.1:0".parse().unwrap()
+        } else { addr }).await.unwrap();
+        let found = service.local_addr().unwrap();
+        if mode == "wifi-moved-service" {
+            device = crate::preflight::tests::paced_device(addr, port, found.port());
+        }
+        crate::preflight::tests::serve_pairing(service);
+        assert_eq!(device.look_for_recovery(true).await.unwrap(), Some(found));
+        assert_eq!(device.recover_mobile_data(true).await.unwrap(), Some(found));
+        device.prepare_pairing(crate::Command::All, true, None).await.unwrap();
+        assert_eq!(device.answered(), Some(found));
         crate::mobile::require_internet(crate::mobile::Need::SignIn).await.unwrap();
+        crate::mobile::require_internet(crate::mobile::Need::Signing).await.unwrap();
         restore().await.unwrap();
         finish().await;
         finish_on_stop();
@@ -93,6 +125,19 @@ async fn round_trip(mode: &str) {
         assert!(ui::recorded().iter().all(|line| !line.contains("飞行模式") && !line.contains("网络助手")));
         assert_eq!(std::fs::read_to_string(home.join("pairing")).unwrap(), "saved pairing fixture");
         assert_eq!(std::fs::read_to_string(home.join("certificate.p12")).unwrap(), "saved certificate fixture");
+        return;
+    }
+    if mode == "cellular-to-wifi-before-prepare" {
+        let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = reservation.local_addr().unwrap();
+        drop(reservation);
+        let mut device = crate::preflight::Device::isolated(addr);
+        device.prepare_pairing(crate::Command::All, true, None).await.unwrap();
+        assert_eq!(device.answered(), None);
+        assert!(!crate::mobile::is_on() && !has_pending());
+        assert!(!home.join("airplane").exists() && !home.join("wifi-off").exists());
+        assert_eq!(std::fs::read_to_string(home.join("helper-calls")).unwrap(), "check\n");
+        finish().await;
         return;
     }
     let started = Instant::now();
@@ -112,13 +157,24 @@ async fn round_trip(mode: &str) {
     let addr = reservation.local_addr().unwrap();
     drop(reservation);
     let radio = home.join("airplane");
+    let unavailable = mode == "cellular-unavailable-service";
     let listener = tokio::spawn(async move {
         while !radio.exists() { sleep(Duration::from_millis(20)).await; }
-        crate::preflight::tests::serve_pairing(tokio::net::TcpListener::bind(addr).await.unwrap());
+        if !unavailable {
+            crate::preflight::tests::serve_pairing(tokio::net::TcpListener::bind(addr).await.unwrap());
+        }
     });
     let mut device = crate::preflight::Device::isolated(addr);
-    assert_eq!(device.look_for_recovery(true).await.unwrap(), None);
-    assert_eq!(device.recover_mobile_data(true).await.unwrap(), Some(addr));
+    let prepared = device.prepare_pairing(crate::Command::All, true, None).await;
+    if unavailable {
+        let failure = prepared.unwrap_err();
+        assert!(failure.keep_pairing);
+        assert_eq!(failure.advice, crate::preflight::SERVICE_UNAVAILABLE);
+        assert_eq!(device.answered(), None);
+    } else {
+        prepared.unwrap();
+        assert_eq!(device.answered(), Some(addr));
+    }
     listener.await.unwrap();
     assert!(has_pending() && home.join("airplane").exists());
     assert!(home.join("wifi-off").exists());

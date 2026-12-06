@@ -70,7 +70,7 @@ async function checkPage(browser, name, viewport) {
     await page.goto('https://siboot.test/run/');
     assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
     await page.getByRole('heading', { name: '正在连接 siboot…' }).waitFor();
-    await emit(page, { t: 'header', version: '0.22.1-triple.13', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
+    await emit(page, { t: 'header', version: '0.22.1-triple.14', tagline: '安装三合一', note: '请保持 Open Minis 打开。' });
     assert.equal(await page.getByRole('button', { name: '切换账号', exact: true }).count(), 0);
     await emit(page, { t: 'account_switch', available: true, requested: false });
     assert.equal(await page.locator('#ask').isVisible(), false, 'a saved account does not add a mandatory question');

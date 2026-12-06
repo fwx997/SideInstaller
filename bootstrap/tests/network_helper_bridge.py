@@ -39,6 +39,8 @@ if opened:
         assert connection.getresponse().status == 303
         connection.close()
     if operation != "install" and (home / "installed").exists():
+        if operation == "check" and mode == "cellular-to-wifi-before-prepare":
+            (home / "internet-path").write_text("wifi")
         if operation == "tunnel-prepare":
             (home / "airplane").touch()
             (home / "wifi-off").touch()

@@ -173,7 +173,7 @@ async fn find_once_paired(device: &mut Device, paired: &str) -> Result<SocketAdd
         return Ok(at);
     }
     if mobile::is_on() {
-        return Err(Fail::new(crate::preflight::MOBILE_UNAVAILABLE, device.missed()));
+        return Err(Fail::new(crate::preflight::SERVICE_UNAVAILABLE, device.missed()));
     }
     Err(Fail::new(
         format!(
@@ -805,7 +805,7 @@ fn save(path: &Path, file: &[u8]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[tokio::test]
@@ -852,6 +852,24 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
     }
 
+    #[tokio::test]
+    async fn an_accepted_saved_pairing_skips_pair_setup_and_keeps_its_file() {
+        let home = temp_home("accepted-saved-pairing");
+        let path = home.join("rp_pairing_file.plist");
+        let original = b"existing verified pairing";
+        std::fs::write(&path, original).unwrap();
+        let crate::Parsed::Run(args) = crate::parse_args(["--home".to_string(), home.to_string_lossy().into_owned()]).unwrap() else {
+            panic!("expected run arguments");
+        };
+        let mut device = Device::new(args.device);
+        let (source, at) = ensure_with_verification(&args, &path, &mut device, Some(args.device), async { Ok(()) }).await.unwrap();
+        assert!(matches!(source, Source::Saved));
+        assert_eq!(at, args.device);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     // ------------------------------------------------------------ pairing here
 
     fn test_setup(
@@ -885,6 +903,16 @@ mod tests {
         let phone = fake_iphone::pair(addr, async move { pin_rx.recv().await.unwrap() });
         let (host, phone) = tokio::join!(host, phone);
         (host.expect("host paired"), phone.expect("phone paired"))
+    }
+
+    pub(crate) async fn pair_after_missing_service(home: &Path) {
+        let (_, first) = pair_once(home, Some(Bridge::from_env())).await;
+        let (_, again) = pair_once(home, Some(Bridge::from_env())).await;
+        assert_eq!(first.host_identifier, again.host_identifier);
+        assert_eq!(first.host_public_key, again.host_public_key);
+        let saved = RpPairingFile::read_from_file(home.join("rp_pairing_file.plist")).await.unwrap();
+        assert_eq!(saved.identifier, again.host_identifier);
+        assert_eq!(saved.public_key_bytes(), again.host_public_key);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

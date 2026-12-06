@@ -259,6 +259,15 @@ pairing service or a VPN route never proves cellular use. A stale recovery
 record is passive at startup; cleanup only restores changes made during this
 run, and skips the shortcut if Wi-Fi or wired connectivity is now confirmed.
 
+On Wi-Fi, wired or an unknown path, a missing service does not stop installation
+before step 2 merely because a saved pairing file exists. The ordinary flow can
+pair here again, using the existing host identity, then discover the service.
+The old file stays in place until a new pairing succeeds. Ordinary discovery
+after pairing and on reconnection also retains its full search; only confirmed
+cellular paths use the short search before the helper. An unsuccessful cellular
+recovery keeps the existing pairing and stops, and diagnostic `check` continues
+to report a missing service without launching the helper.
+
 - After returning from LocalDevVPN, the native foreground result and a local
   refusal or reply allow discovery to proceed. A refusal proves only the route;
   a complete RPPairing handshake is still required to select the service.

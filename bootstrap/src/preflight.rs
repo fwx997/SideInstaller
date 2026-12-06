@@ -75,7 +75,7 @@ pub const NOT_ANY_MORE: &str = "Nothing on this iPhone answers as its pairing se
      siboot paired it before, so it may have forgotten that pairing. siboot pairs it again, then \
      looks again.";
 
-pub const MOBILE_UNAVAILABLE: &str = "The pairing service is still unavailable after retrying. \
+pub const SERVICE_UNAVAILABLE: &str = "The pairing service is still unavailable after retrying. \
      Check LocalDevVPN and Developer Mode. The pairing file is kept.";
 
 pub async fn run(args: &Args) -> Result<Checked> {
@@ -100,34 +100,12 @@ pub async fn run(args: &Args) -> Result<Checked> {
         Some(ipa) if installs && ipa.github => with_kept_note(f, ipa),
         _ => f,
     };
-    // Every port is worth a look only once the iPhone has been paired: before
-    // that the service runs on none (see `Device`). So that waits for step 2,
-    // unless siboot has paired this iPhone before, or this is a check, which
-    // says all it finds.
-    let further = args.command == Command::Check || args.pairing_path().exists();
     let mut device = Device::with_cache(args.device, &args.home);
-    ui::activity(&format!("reaching this iPhone at {}", args.device));
-    let first = probe_with_vpn(
-        args.device,
+    device.prepare_pairing(
+        args.command,
+        args.pairing_path().exists(),
         in_minis.then_some(&bridge),
-        installs && ui::interactive(),
-    )
-    .await;
-    let network = mobile::refresh_network().await;
-    if network == InternetPath::Cellular && args.pairing_path().exists() && installs && ui::interactive() {
-        device.look_before_recovery(first, further).await.map_err(kept)?;
-    } else {
-        device.look_after(first, further).await.map_err(kept)?;
-    }
-    if let Some(f) = device.missing_service() {
-        if args.command == Command::Check {
-            return Err(kept(f));
-        }
-        device.recover_mobile_data(args.pairing_path().exists()).await.map_err(kept)?;
-        if args.pairing_path().exists() && device.answered().is_none() {
-            return Err(kept(Fail::new(MOBILE_UNAVAILABLE, device.missed())));
-        }
-    }
+    ).await.map_err(kept)?;
     if args.command == Command::Check {
         ui::activity("checking that Open Minis can pair this iPhone");
         match crate::pairing::can_pair_here(&crate::bridge::Bridge::from_env()).await {
@@ -246,6 +224,40 @@ impl Device {
         &self.missed
     }
 
+    /// Common route preparation, followed by separate ordinary and cellular
+    /// policies. A saved file alone does not prove the iPhone still runs its
+    /// pairing service: ordinary networks must be able to reach step 2.
+    pub(crate) async fn prepare_pairing(
+        &mut self,
+        command: Command,
+        paired: bool,
+        bridge: Option<&Bridge>,
+    ) -> Result<()> {
+        ui::activity(&format!("reaching this iPhone at {}", self.asked));
+        let interactive = command == Command::All && ui::interactive();
+        let first = probe_with_vpn(self.asked, bridge, interactive).await;
+        let network = mobile::refresh_network().await;
+        let further = command == Command::Check || paired;
+        if network == InternetPath::Cellular && paired && interactive {
+            self.look_before_recovery(first, further).await?;
+        } else {
+            self.look_after(first, further).await?;
+        }
+        let Some(failure) = self.missing_service() else { return Ok(()); };
+        if command == Command::Check { return Err(failure); }
+        // Ordinary discovery is already complete (or bounded). Pair next;
+        // do not add a second full scan through the cellular recovery entry.
+        if network != InternetPath::Cellular { return Ok(()); }
+        self.recover_mobile_data(paired).await?;
+        // Only an active cellular recovery may stop before pairing. Wi-Fi,
+        // wired and unknown paths retain the original pair-first flow. A
+        // network switch during recovery clears mobile::is_on() as well.
+        if mobile::is_on() && paired && self.at.is_none() {
+            return Err(Fail { keep_pairing: true, ..Fail::new(SERVICE_UNAVAILABLE, self.missed()) });
+        }
+        Ok(())
+    }
+
     /// Look for the service at the address siboot was given and, when
     /// `further` or when that address drops the connection, on the iPhone's
     /// other ports. `Ok(None)`: LocalDevVPN carries the connections, but
@@ -259,11 +271,13 @@ impl Device {
         self.look_after(first, further).await
     }
 
-    /// Existing or newly created pairings can use the helper before a full
-    /// sweep. Diagnostic and non-interactive callers retain complete discovery.
+    /// Only confirmed cellular paths use a short search before the helper.
+    /// Ordinary paths retain complete discovery after pairing and on reconnect.
     pub async fn look_for_recovery(&mut self, further: bool) -> Result<Option<SocketAddr>> {
-        if !ui::interactive() { return self.look(further).await; }
         if self.at.is_some() { return Ok(self.at); }
+        if !ui::interactive() || mobile::refresh_network().await != InternetPath::Cellular {
+            return self.look(further).await;
+        }
         ui::activity(&format!("reaching this iPhone at {}", self.asked));
         let first = probe(self.asked).await;
         self.look_before_recovery(first, further).await
@@ -1065,6 +1079,25 @@ pub(super) mod tests {
         launch_every: Duration::ZERO,
         longest: Duration::from_secs(5),
     };
+
+    pub(crate) fn incomplete_device(addr: SocketAddr, port: u16) -> Device {
+        const LIMITED: Knocks = Knocks {
+            launch_every: Duration::from_secs(1),
+            longest: Duration::from_millis(1),
+            ..QUICK
+        };
+        Device::with(addr, vec![port; 2], &LIMITED)
+    }
+
+    pub(crate) fn paced_device(addr: SocketAddr, closed: u16, moved: u16) -> Device {
+        const PACED: Knocks = Knocks {
+            width: 1,
+            launch_every: Duration::from_millis(1700),
+            longest: Duration::from_secs(10),
+            ..QUICK
+        };
+        Device::with(addr, vec![closed, closed, moved], &PACED)
+    }
 
     async fn listener() -> (TcpListener, u16) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

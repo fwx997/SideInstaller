@@ -112,6 +112,11 @@ with urlopen(base + "events", timeout=65) as events:
         if event.get("t") != "ask":
             continue
         answer = {"id": event["id"]}
+        if mode == "wifi-pairing-handshake" and event["kind"] == "ready":
+            assert event["question"] != "添加网络助手"
+            answer["go"] = True
+            post_answer(answer)
+            continue
         if event["kind"] == "choose":
             choice = event
             assert event["question"] == "三合一网络助手"

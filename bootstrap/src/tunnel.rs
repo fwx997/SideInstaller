@@ -259,7 +259,7 @@ async fn connect_pairing(addr: SocketAddr) -> Result<TcpStream> {
                 None => device.recover_mobile_data(true).await?,
             };
             let recovered = at.ok_or_else(|| {
-                Fail::new(crate::preflight::MOBILE_UNAVAILABLE, device.missed())
+                Fail::new(crate::preflight::SERVICE_UNAVAILABLE, device.missed())
             })?;
             ui::activity(&format!("reaching this iPhone at {recovered}"));
             dial(recovered)
