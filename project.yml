@@ -11,6 +11,9 @@ options:
   createIntermediateGroups: true
 
 settings:
+  configs:
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: "-Osize"
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.9.0"
