@@ -30,6 +30,7 @@ fn helper_install_prepare_restore_round_trip() {
         "wifi-stale-recovery", "wifi-unavailable-service", "wifi-first-pairing", "wifi-search-timeout",
         "wifi-moved-service", "wifi-pairing-handshake",
         "wired-stale-recovery", "unknown-network", "cellular-to-wifi", "cellular-to-wifi-before-prepare",
+        "cellular-to-unknown-before-prepare",
         "cellular-unavailable-service"] {
         let mut child = Command::new(std::env::current_exe().unwrap()).args(["--exact", TEST, "--nocapture"])
             .env(CHILD, mode).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -64,7 +65,8 @@ async fn round_trip(mode: &str) {
     archive.write_all(b"AEA1signed-shortcut-fixture").unwrap();
     archive.finish().unwrap();
     if matches!(mode, "installed-helper" | "native-launch-refused" | "retry-late" | "sharing-verified" |
-        "cellular-to-wifi" | "cellular-to-wifi-before-prepare" | "cellular-unavailable-service") {
+        "cellular-to-wifi" | "cellular-to-wifi-before-prepare" | "cellular-to-unknown-before-prepare" |
+        "cellular-unavailable-service") {
         std::fs::write(home.join("installed"), "yes").unwrap();
     }
     if mode == "incompatible-helper" { std::fs::write(home.join("installed"), "outdated").unwrap(); }
@@ -127,7 +129,7 @@ async fn round_trip(mode: &str) {
         assert_eq!(std::fs::read_to_string(home.join("certificate.p12")).unwrap(), "saved certificate fixture");
         return;
     }
-    if mode == "cellular-to-wifi-before-prepare" {
+    if matches!(mode, "cellular-to-wifi-before-prepare" | "cellular-to-unknown-before-prepare") {
         let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = reservation.local_addr().unwrap();
         drop(reservation);

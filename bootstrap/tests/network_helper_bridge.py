@@ -41,6 +41,8 @@ if opened:
     if operation != "install" and (home / "installed").exists():
         if operation == "check" and mode == "cellular-to-wifi-before-prepare":
             (home / "internet-path").write_text("wifi")
+        if operation == "check" and mode == "cellular-to-unknown-before-prepare":
+            (home / "internet-path").write_text("unknown")
         if operation == "tunnel-prepare":
             (home / "airplane").touch()
             (home / "wifi-off").touch()

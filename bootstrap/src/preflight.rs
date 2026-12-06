@@ -252,7 +252,7 @@ impl Device {
         // Only an active cellular recovery may stop before pairing. Wi-Fi,
         // wired and unknown paths retain the original pair-first flow. A
         // network switch during recovery clears mobile::is_on() as well.
-        if mobile::is_on() && paired && self.at.is_none() {
+        if (mobile::network_is_cellular() || mobile::needs_network_reminder()) && paired && self.at.is_none() {
             return Err(Fail { keep_pairing: true, ..Fail::new(SERVICE_UNAVAILABLE, self.missed()) });
         }
         Ok(())

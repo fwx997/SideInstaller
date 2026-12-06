@@ -48,7 +48,9 @@ pub async fn refresh_network() -> InternetPath {
     NETWORK.store(path as u8, Ordering::Relaxed);
     *OBSERVED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     ui::detail(&format!("native internet connection path: {path:?}"));
-    if matches!(path, InternetPath::Wifi | InternetPath::Wired) {
+    let ordinary = matches!(path, InternetPath::Wifi | InternetPath::Wired)
+        || (path == InternetPath::Unknown && !needs_network_reminder());
+    if ordinary {
         ON.store(false, Ordering::Relaxed);
         ui::clear_stop_note();
         if GUIDE_ON.swap(false, Ordering::Relaxed) {
