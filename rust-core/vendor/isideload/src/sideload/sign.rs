@@ -98,6 +98,7 @@ fn clear_old_signatures(app: &Application) -> Result<(), Report> {
     let nested = app.bundle.collect_nested_bundles();
     let bundle_dirs = std::iter::once(&app.bundle.bundle_dir).chain(nested.iter().map(|b| &b.bundle_dir));
     for bundle_dir in bundle_dirs {
+        crate::sideload::application::repair_fairplay_manifest(&bundle_dir.join("SC_Info/Manifest.plist"), bundle_dir)?;
         let signature_dir = bundle_dir.join("_CodeSignature");
         if signature_dir.is_dir() {
             std::fs::remove_dir_all(&signature_dir).context(format!(

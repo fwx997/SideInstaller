@@ -47,6 +47,25 @@ fn leave_out_extras(app: &Path) -> Result<(), Report> {
     Ok(())
 }
 
+/// Removed extensions must not remain in installd's replication manifest.
+pub(super) fn repair_fairplay_manifest(path: &Path, bundle: &Path) -> Result<(), Report> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) { return Ok(()); }
+    let Ok(original) = std::fs::read(path) else { return Ok(()) };
+    let Ok(plist::Value::Dictionary(mut manifest)) = plist::from_bytes::<plist::Value>(&original) else { return Ok(()) };
+    let Some(plist::Value::Array(paths)) = manifest.get_mut("SinfReplicationPaths") else { return Ok(()) };
+    let count = paths.len();
+    paths.retain(|value| value.as_string().is_some_and(|name| {
+        let relative = Path::new(name);
+        relative.components().all(|p| matches!(p, std::path::Component::Normal(_))) && bundle.join(relative).is_file()
+    }));
+    if paths.len() == count { return Ok(()); }
+    let mut bytes = Vec::new();
+    if original.starts_with(b"bplist00") { plist::to_writer_binary(&mut bytes, &manifest) }
+    else { plist::to_writer_xml(&mut bytes, &manifest) }.context("Failed to repair a FairPlay manifest")?;
+    std::fs::write(path, bytes).context("Failed to save a FairPlay manifest")?;
+    Ok(())
+}
+
 fn remove_apple_double(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -898,5 +917,28 @@ mod tests {
         test.app.set_alt_info(&SpecialApp::SideStore, GROUP, Some("UDID"));
 
         assert_eq!(test.main_value("ALTDeviceID"), None);
+    }
+
+    #[test]
+    fn missing_fairplay_references_are_repaired_before_signing() {
+        use crate::sideload::bundle::tests::TempDir;
+        let dir = TempDir::new();
+        let app = dir.0.join("A.app");
+        std::fs::create_dir_all(app.join("SC_Info")).unwrap();
+        std::fs::write(app.join("SC_Info/A.sinf"), b"kept").unwrap();
+        let path = app.join("SC_Info/Manifest.plist");
+        let mut manifest = plist::Dictionary::new();
+        manifest.insert("SinfReplicationPaths".into(), plist::Value::Array(vec![
+            "SC_Info/A.sinf".into(), "PlugIns/Missing.appex/SC_Info/Missing.sinf".into()]));
+        manifest.insert("Other".into(), "unchanged".into());
+        plist::to_file_binary(&path, &manifest).unwrap();
+        repair_fairplay_manifest(&path, &app).unwrap();
+        let after = std::fs::read(&path).unwrap();
+        let result: plist::Dictionary = plist::from_bytes(&after).unwrap();
+        assert!(after.starts_with(b"bplist00"));
+        assert_eq!(result["SinfReplicationPaths"].as_array().unwrap(), &[plist::Value::String("SC_Info/A.sinf".into())]);
+        assert_eq!(result["Other"], manifest["Other"]);
+        repair_fairplay_manifest(&path, &app).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), after);
     }
 }

@@ -101,9 +101,9 @@ fn import_archive(args: &Args, session: &Session, certs: &[DevelopmentCertificat
     let keys = match &args.certificate_password_file {
         Some(path) => {
             let password = std::fs::read_to_string(path).map_err(|e| Fail::new("Couldn't read the certificate password file.", e.to_string()))?;
-            crate::p12::signing_keys(&data, password.trim_end_matches(['\r', '\n']))
+            archive_keys(&data, password.trim_end_matches(['\r', '\n']), certs)
         }
-        None => open_archive(&data)?,
+        None => open_archive(&data, certs)?,
     }.map_err(|e| Fail::new("Couldn't open the .p12. Check its password and that it includes the private key.", e))?;
     for archived in keys {
         if matches(&archived.key, certs)? {
@@ -116,12 +116,22 @@ fn import_archive(args: &Args, session: &Session, certs: &[DevelopmentCertificat
     Err(Fail::new("That .p12 does not match an existing certificate on the selected team. It may have been revoked or belong to another account; the current key was left unchanged.", "No matching certificate on the selected team"))
 }
 
-fn open_archive(data: &[u8]) -> Result<std::result::Result<Vec<crate::p12::ArchiveKey>, String>> {
-    if let Ok(keys) = crate::p12::signing_keys(data, "") { return Ok(Ok(keys)) }
+fn archive_keys(data: &[u8], password: &str, certs: &[DevelopmentCertificate]) -> std::result::Result<Vec<crate::p12::ArchiveKey>, String> {
+    let mut passwords = vec![password, ""];
+    for cert in certs {
+        for value in [cert.machine_id.as_deref(), cert.serial_number.as_deref()].into_iter().flatten() {
+            if !passwords.contains(&value) { passwords.push(value); }
+        }
+    }
+    crate::p12::signing_keys_trying(data, passwords).map(|(keys, _)| keys)
+}
+
+fn open_archive(data: &[u8], certs: &[DevelopmentCertificate]) -> Result<std::result::Result<Vec<crate::p12::ArchiveKey>, String>> {
+    if let Ok(keys) = archive_keys(data, "", certs) { return Ok(Ok(keys)) }
     let password = ui::ask_secret("Certificate export password", "P12 password", "", "P12 password: ")
         .map_err(|e| Fail::new("Couldn't read the certificate password.", e.to_string()))?
         .ok_or_else(|| Fail::by_user("Certificate import cancelled; nothing was changed."))?;
-    Ok(crate::p12::signing_keys(data, &password))
+    Ok(archive_keys(data, &password, certs))
 }
 
 async fn from_installed_app(args: &Args, session: &Session, certs: &[DevelopmentCertificate]) -> Result<bool> {
@@ -239,6 +249,18 @@ mod tests {
         assert!(matches(&key, &certificates).unwrap());
         assert!(!matches(&other, &certificates).unwrap());
         assert!(!matches(&key, &[]).unwrap());
+    }
+
+    #[test]
+    fn imports_altsign_and_portal_passwords_without_replacing_the_identity() {
+        let expected = RsaPrivateKey::from_pkcs8_der(include_bytes!("../../rust-core/testdata/p12/key.pk8")).unwrap();
+        let blank = include_bytes!("../../rust-core/testdata/p12/altsign.p12");
+        assert_eq!(archive_keys(blank, "wrong-sent-password", &[]).unwrap()[0].key.to_public_key(), expected.to_public_key());
+        let mut cert = portal_certificate();
+        cert.machine_id = Some("known-machine".into());
+        let data = crate::p12::archive(include_bytes!("../../rust-core/testdata/p12/cert.der"), &expected, "fixture", "known-machine").unwrap();
+        assert!(archive_keys(&data, "wrong", &[]).is_err());
+        assert_eq!(archive_keys(&data, "wrong", &[cert]).unwrap()[0].key.to_public_key(), expected.to_public_key());
     }
 
     #[test]
