@@ -50,6 +50,9 @@ fn leave_out_extras(app: &Path) -> Result<(), Report> {
 /// Removed extensions must not remain in installd's replication manifest.
 pub(super) fn repair_fairplay_manifest(path: &Path, bundle: &Path) -> Result<(), Report> {
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) { return Ok(()); }
+    let Ok(actual) = path.canonicalize() else { return Ok(()) };
+    let root = bundle.canonicalize().context("Failed to locate the app bundle")?;
+    if !actual.starts_with(root) { return Ok(()); }
     let Ok(original) = std::fs::read(path) else { return Ok(()) };
     let Ok(plist::Value::Dictionary(mut manifest)) = plist::from_bytes::<plist::Value>(&original) else { return Ok(()) };
     let Some(plist::Value::Array(paths)) = manifest.get_mut("SinfReplicationPaths") else { return Ok(()) };
@@ -940,5 +943,23 @@ mod tests {
         assert_eq!(result["Other"], manifest["Other"]);
         repair_fairplay_manifest(&path, &app).unwrap();
         assert_eq!(std::fs::read(path).unwrap(), after);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_links_cannot_modify_files_outside_the_app() {
+        use crate::sideload::bundle::tests::TempDir;
+        let dir = TempDir::new();
+        let app = dir.0.join("A.app");
+        let outside = dir.0.join("outside");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let path = outside.join("Manifest.plist");
+        let manifest = plist::Dictionary::from_iter([("SinfReplicationPaths", plist::Value::Array(vec!["missing".into()]))]);
+        plist::to_file_xml(&path, &manifest).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, app.join("SC_Info")).unwrap();
+        repair_fairplay_manifest(&app.join("SC_Info/Manifest.plist"), &app).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), before);
     }
 }
