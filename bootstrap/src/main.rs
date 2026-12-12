@@ -524,8 +524,8 @@ async fn pipeline(args: &Args) -> Result<()> {
     }
     let mut checked = preflight::run(args).await.map_err(note)?;
     let pairing_path = args.pairing_path();
-    // LocalDevVPN reaches the iPhone, but nothing on it answers as its
-    // pairing service: what an iPhone that has never been paired does.
+    // Pairing can be required before the service starts. Do not label a
+    // missing service as a working LocalDevVPN connection.
     let answers = checked.device.answered().is_some();
     if !answers {
         if devmode {
@@ -539,8 +539,10 @@ async fn pipeline(args: &Args) -> Result<()> {
             });
         }
     }
-    let iphone = if answers { "the iPhone answers" } else { "LocalDevVPN reaches the iPhone" };
+    let iphone = "the iPhone answers";
     ui::done(&match &checked.ipa {
+        Some(ipa) if !answers => ipa.name(),
+        None if !answers => "Check".into(),
         Some(ipa) if args.command == Command::All => format!("{} · {iphone}", ipa.name()),
         _ if checked.online => format!("online, and {iphone}"),
         _ => iphone.into(),

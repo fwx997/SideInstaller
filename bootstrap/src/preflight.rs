@@ -104,7 +104,7 @@ pub async fn run(args: &Args) -> Result<Checked> {
     device.prepare_pairing(
         args.command,
         args.pairing_path().exists(),
-        in_minis.then_some(&bridge),
+        (in_minis && args.device.ip() == crate::DEFAULT_DEVICE_IP).then_some(&bridge),
     ).await.map_err(kept)?;
     if args.command == Command::Check {
         ui::activity("checking that Open Minis can pair this iPhone");
@@ -235,7 +235,7 @@ impl Device {
     ) -> Result<()> {
         ui::activity(&format!("reaching this iPhone at {}", self.asked));
         let interactive = command == Command::All && ui::interactive();
-        let first = probe_with_vpn(self.asked, bridge, interactive).await;
+        let first = self.probe_with_vpn(bridge, interactive).await;
         let network = mobile::refresh_network().await;
         let further = command == Command::Check || paired;
         if network == InternetPath::Cellular && paired && interactive {
@@ -275,11 +275,14 @@ impl Device {
     /// Ordinary paths retain complete discovery after pairing and on reconnect.
     pub async fn look_for_recovery(&mut self, further: bool) -> Result<Option<SocketAddr>> {
         if self.at.is_some() { return Ok(self.at); }
-        if !ui::interactive() || mobile::refresh_network().await != InternetPath::Cellular {
-            return self.look(further).await;
-        }
         ui::activity(&format!("reaching this iPhone at {}", self.asked));
-        let first = probe(self.asked).await;
+        // A trip to Settings for pairing can outlive the loopback connection.
+        let minis = crate::web::available() || std::env::var_os("SIBOOT_MINIS_BIN").is_some();
+        let bridge = (minis && self.asked.ip() == crate::DEFAULT_DEVICE_IP).then(Bridge::from_env);
+        let first = self.probe_with_vpn(bridge.as_ref(), false).await;
+        if !ui::interactive() || mobile::refresh_network().await != InternetPath::Cellular {
+            return self.look_after(first, further).await;
+        }
         self.look_before_recovery(first, further).await
     }
 
@@ -318,18 +321,7 @@ impl Device {
         let result = self.reach_with_hints(first, further).await?;
         match result {
             Reached::At(at, found) => {
-                ui::ok(&format!(
-                    "this iPhone answers on {at} (RPPairing, wire protocol {})",
-                    found.wire_version
-                ));
-                if let Some(name) = found.name {
-                    ui::detail(&format!("it calls itself \"{name}\""));
-                }
-                self.at = Some(at);
-                if let Some(path) = &self.cache {
-                    // A failure to cache cannot invalidate a working handshake.
-                    let _ = std::fs::write(path, at.to_string());
-                }
+                self.remember(at, &found);
                 Ok(Some(at))
             }
             Reached::Nowhere { missed, searched } => {
@@ -347,6 +339,21 @@ impl Device {
         }
     }
 
+    fn remember(&mut self, at: SocketAddr, found: &Found) {
+        ui::ok(&format!(
+            "this iPhone answers on {at} (RPPairing, wire protocol {})",
+            found.wire_version
+        ));
+        if let Some(name) = &found.name {
+            ui::detail(&format!("it calls itself \"{name}\""));
+        }
+        self.at = Some(at);
+        if let Some(path) = &self.cache {
+            // A failure to cache cannot invalidate a working handshake.
+            let _ = std::fs::write(path, at.to_string());
+        }
+    }
+
     async fn reach_with_hints(
         &mut self,
         first: std::result::Result<Found, Miss>,
@@ -355,16 +362,15 @@ impl Device {
         if first.is_ok() || matches!(&first, Err(Miss::Unreachable(_))) {
             return reach_from(self.asked, first, [], self.knocks, further).await;
         }
-        if let Some(found) = self.check_hints().await {
-            return Ok(found);
-        }
-        if self.native_discovery {
-            self.hinted = Bridge::from_env().pairing_ports().await;
-            if let Some(found) = self.check_hints().await {
-                return Ok(found);
-            }
-        }
+        if let Some(found) = self.find_hint().await { return Ok(found); }
         reach_from(self.asked, first, self.ports.iter().copied(), self.knocks, further).await
+    }
+
+    async fn find_hint(&mut self) -> Option<Reached> {
+        if let Some(found) = self.check_hints().await { return Some(found); }
+        if !self.native_discovery { return None; }
+        self.hinted = Bridge::from_env().pairing_ports().await;
+        self.check_hints().await
     }
 
     async fn check_hints(&self) -> Option<Reached> {
@@ -688,7 +694,7 @@ async fn reach(
     further: bool,
     bridge: Option<&Bridge>,
 ) -> Result<Reached> {
-    let first = probe_with_vpn(addr, bridge, false).await;
+    let first = Device::isolated(addr).probe_with_vpn(bridge, false).await;
     reach_from(addr, first, ports, knocks, further).await
 }
 
@@ -716,8 +722,7 @@ fn listed(ports: &[u16]) -> String {
 /// Why the pairing service didn't answer at an address.
 #[derive(Debug)]
 enum Miss {
-    /// The port refused the connection, so LocalDevVPN carries it: what
-    /// happened, for the log.
+    /// A refusal can come from the ordinary network with no VPN at all.
     Refused(String),
     /// Something that isn't the service took the connection.
     Elsewhere(String),
@@ -732,29 +737,64 @@ const ENABLE_VPN_URL: &str = "localdevvpn://enable?scheme=minis";
 const VPN_WAIT: Duration = Duration::from_secs(120);
 const VPN_POLL: Duration = Duration::from_secs(2);
 
-/// Get the route ready before the port search or the optional mobile-data
-/// flow. A missing VPN can be opened by Minis after the IPA is downloaded.
-async fn probe_with_vpn(
-    addr: SocketAddr,
-    bridge: Option<&Bridge>,
-    allow_manual: bool,
-) -> std::result::Result<Found, Miss> {
-    let missed = match probe(addr).await {
-        Err(miss @ (Miss::Unreachable(_) | Miss::Silent(_))) => miss,
-        outcome => return outcome,
-    };
-    if mobile::wireguard_active() {
-        // A WireGuard handshake can outlast the first dial. Do not replace
-        // an active tunnel by opening LocalDevVPN during the handshake.
-        return probe(addr).await;
+// As in SideInstaller, ask the kernel which local address the route actually
+// selects. No UDP packet is sent. Cellular iOS can refuse new TCP connections
+// even with LocalDevVPN on, so a known tunnel must still reach mobile recovery.
+fn tunnel_source(addr: SocketAddr) -> bool {
+    let Ok(socket) = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)) else { return false; };
+    if socket.connect(addr).is_err() { return false; }
+    let Ok(SocketAddr::V4(local)) = socket.local_addr() else { return false; };
+    matches!(local.ip().octets(), [10, 7, 0, 0] | [10, 7, 1, 1] | [10, 7, 0, 10])
+}
+
+async fn loopback_ready(addr: SocketAddr) -> bool {
+    if mobile::wireguard_active() || tunnel_source(addr) { return true; }
+    let IpAddr::V4(ip) = addr.ip() else { return false; };
+    // An unknown source (e.g. an emulated interface) needs a real round trip.
+    let checked = tokio::task::spawn_blocking(move || {
+        crate::wireguard::check(ip, Duration::from_millis(1200))
+    }).await;
+    matches!(checked, Ok(crate::wireguard::CHECK_LOOPS_BACK)) || mobile::wireguard_active()
+}
+
+impl Device {
+    // The caller supplies a native bridge only for the default Minis endpoint.
+    async fn probe_with_vpn(&mut self, bridge: Option<&Bridge>, allow_manual: bool)
+        -> std::result::Result<Found, Miss>
+    {
+        let addr = self.asked;
+        let first = probe(addr).await;
+        let Err(missed) = first else { return first; };
+        let Some(bridge) = bridge else { return manual_vpn(addr, missed, allow_manual).await; };
+        if loopback_ready(addr).await {
+            return match missed {
+                Miss::Unreachable(_) | Miss::Silent(_) => probe(addr).await,
+                _ => Err(missed),
+            };
+        }
+        // A paired device may already answer on a cached or Bonjour port.
+        let cached = self.hinted.clone();
+        if let Some(Reached::At(at, found)) = self.find_hint().await {
+            self.remember(at, &found);
+            return Ok(found);
+        }
+        // A cached service may become reachable only after enabling the VPN.
+        self.hinted = cached;
+        if mobile::wireguard_active() || tunnel_source(addr) { return probe(addr).await; }
+        let raw = match &missed {
+            Miss::Refused(raw) | Miss::Elsewhere(raw) => raw,
+            Miss::Unreachable(why) | Miss::Silent(why) => &why.raw,
+        };
+        ui::detail(&format!("no verified loopback at {addr}: {raw}"));
+        recover_vpn(addr, bridge, raw, VPN_WAIT, VPN_POLL).await
     }
+}
+
+async fn manual_vpn(addr: SocketAddr, missed: Miss, allow_manual: bool) -> std::result::Result<Found, Miss> {
     let raw = match &missed {
-        Miss::Unreachable(why) | Miss::Silent(why) => why.raw.as_str(),
-        _ => unreachable!("only route failures reach recovery"),
+        Miss::Unreachable(why) | Miss::Silent(why) => &why.raw,
+        _ => return Err(missed),
     };
-    if let Some(bridge) = bridge.filter(|_| addr.ip() == IpAddr::V4(crate::DEFAULT_DEVICE_IP)) {
-        return recover_vpn(addr, bridge, raw, VPN_WAIT, VPN_POLL).await;
-    }
     if !allow_manual {
         return Err(missed);
     }
@@ -812,10 +852,16 @@ async fn wait_for_vpn(
 ) -> std::result::Result<Found, Miss> {
     loop {
         match bridge.is_foreground().await {
-            Ok(true) => match probe(addr).await {
-                Err(Miss::Unreachable(why)) => *last_error = why.raw,
-                outcome => return outcome,
-            },
+            Ok(true) => {
+                let result = probe(addr).await;
+                if let Err(Miss::Unreachable(why)) = &result {
+                    last_error.clone_from(&why.raw);
+                } else if result.is_ok() || loopback_ready(addr).await {
+                    return result;
+                } else {
+                    *last_error = format!("no verified loopback after VPN handoff at {addr}");
+                }
+            }
             Err(error) => *last_error = error.to_string(),
             Ok(false) => {}
         }
@@ -1207,7 +1253,7 @@ pub(super) mod tests {
     }
 
     async fn wait_for_background_check(home: &std::path::Path) {
-        for _ in 0..200 {
+        for _ in 0..500 {
             let calls = std::fs::read_to_string(home.join("minis-calls.log")).unwrap_or_default();
             if calls.contains("minis-bonjour list --compact") {
                 return;
@@ -1229,6 +1275,58 @@ pub(super) mod tests {
         assert!(why.raw.contains("iOS did not open LocalDevVPN"));
         let calls = std::fs::read_to_string(home.join("minis-calls.log")).unwrap();
         assert_eq!(calls, format!("apple-open {ENABLE_VPN_URL} --compact\n"));
+    }
+
+    // Linux picks 127.0.0.1 as the source when dialing this alias. A TCP
+    // refusal is real, but an independent loopback check cannot see the
+    // expected peer, just as on an ordinary network without LocalDevVPN.
+    #[cfg(target_os = "linux")]
+    async fn no_vpn_endpoint() -> SocketAddr {
+        let socket = TcpListener::bind("127.0.0.2:0").await.unwrap();
+        socket.local_addr().unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn refused_without_loopback_opens_vpn_once_and_reuses_the_paired_device() {
+        let (home, bridge) = vpn_stub();
+        let addr = no_vpn_endpoint().await;
+        let worker = tokio::spawn(async move {
+            let mut device = Device::isolated(addr);
+            device.prepare_pairing(Command::All, true, Some(&bridge)).await.unwrap();
+            device.answered()
+        });
+        wait_for_background_check(&home).await;
+        serve_pairing(TcpListener::bind(addr).await.unwrap());
+        assert_eq!(timeout(Duration::from_secs(8), worker).await.unwrap().unwrap(), Some(addr));
+        let calls = std::fs::read_to_string(home.join("minis-calls.log")).unwrap();
+        assert_eq!(calls.matches(ENABLE_VPN_URL).count(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn foreground_and_another_refusal_do_not_prove_the_vpn_is_on() {
+        let (home, bridge) = vpn_stub();
+        let addr = no_vpn_endpoint().await;
+        let result = recover_vpn(addr, &bridge, "refused", Duration::from_secs(3), VPN_POLL).await;
+        let Err(Miss::Unreachable(why)) = result else { panic!("{result:?}"); };
+        assert!(why.raw.contains("no verified loopback after VPN handoff"), "{}", why.raw);
+        let calls = std::fs::read_to_string(home.join("minis-calls.log")).unwrap();
+        assert_eq!(calls.matches(ENABLE_VPN_URL).count(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn verified_moved_service_precedes_vpn_handoff() {
+        let (home, bridge) = vpn_stub();
+        let mut device = Device::isolated(no_vpn_endpoint().await);
+        let listener = TcpListener::bind("127.0.0.2:0").await.unwrap();
+        let moved = listener.local_addr().unwrap();
+        serve_pairing(listener);
+        device.hinted.push(moved.port());
+        device.prepare_pairing(Command::All, true, Some(&bridge)).await.unwrap();
+        assert_eq!(device.answered(), Some(moved));
+        assert!(!home.join("minis-calls.log").exists());
     }
 
     #[tokio::test]
@@ -1480,8 +1578,8 @@ pub(super) mod tests {
         let moved_addr = local(closed_port().await);
         let pairing = home.join("existing-pairing");
         std::fs::write(&pairing, "keep this saved pairing").unwrap();
-        // Native open succeeds and Minis is back. A refusal proves the route,
-        // but the service has not started at its new port yet.
+        // Native open succeeds and Minis is back. The independent loopback
+        // check works even though the pairing service has not started yet.
         let first = recover_vpn(addr, &bridge, "VPN was off", VPN_WAIT, VPN_POLL).await;
         assert!(matches!(first, Err(Miss::Refused(_))));
         let mut device = Device::with(addr, vec![moved_addr.port(), other_service().await], &QUICK);
