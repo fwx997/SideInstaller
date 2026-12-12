@@ -133,9 +133,9 @@ fn kdf<const N: usize>(key: &[u8; 32], data: &[u8]) -> [[u8; 32]; N] {
     let t0 = hmac(key, &[data]);
     let mut out = [[0u8; 32]; N];
     let mut last: &[u8] = &[];
-    for i in 0..N {
-        out[i] = hmac(&t0, &[last, &[i as u8 + 1]]);
-        last = &out[i];
+    for (i, block) in out.iter_mut().enumerate() {
+        *block = hmac(&t0, &[last, &[i as u8 + 1]]);
+        last = block;
     }
     out
 }
