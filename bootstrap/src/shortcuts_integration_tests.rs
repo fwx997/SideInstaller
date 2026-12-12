@@ -30,7 +30,7 @@ fn helper_install_prepare_restore_round_trip() {
         "wifi-stale-recovery", "wifi-unavailable-service", "wifi-first-pairing", "wifi-search-timeout",
         "wifi-moved-service", "wifi-pairing-handshake",
         "wired-stale-recovery", "unknown-network", "cellular-to-wifi", "cellular-to-wifi-before-prepare",
-        "cellular-to-unknown-before-prepare",
+        "cellular-to-unknown-before-prepare", "cellular-to-wifi-on-retry", "cellular-to-wired-manual",
         "cellular-unavailable-service"] {
         let mut child = Command::new(std::env::current_exe().unwrap()).args(["--exact", TEST, "--nocapture"])
             .env(CHILD, mode).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -129,7 +129,8 @@ async fn round_trip(mode: &str) {
         assert_eq!(std::fs::read_to_string(home.join("certificate.p12")).unwrap(), "saved certificate fixture");
         return;
     }
-    if matches!(mode, "cellular-to-wifi-before-prepare" | "cellular-to-unknown-before-prepare") {
+    if matches!(mode, "cellular-to-wifi-before-prepare" | "cellular-to-unknown-before-prepare"
+        | "cellular-to-wifi-on-retry" | "cellular-to-wired-manual") {
         let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = reservation.local_addr().unwrap();
         drop(reservation);

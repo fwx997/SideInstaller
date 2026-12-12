@@ -54,6 +54,11 @@ def handle_handoff(event):
         time.sleep(0.01)
     assert (home / "checking").exists()
     previous_callback = callback
+    if mode in ("cellular-to-wifi-on-retry", "cellular-to-wired-manual"):
+        wired = mode == "cellular-to-wired-manual"
+        (home / "internet-path").write_text("wired" if wired else "wifi")
+        post_answer({"id": choice["id"], "index": 2 if wired else 0})
+        return
     if mode == "immediate-add":
         choose_install()
     else:
@@ -83,7 +88,8 @@ with urlopen(base + "events", timeout=65) as events:
         if not raw.startswith(b"data: "):
             continue
         event = json.loads(raw[6:])
-        if event.get("t") == "handoff" and mode in ("immediate-manual", "immediate-add", "retry-late"):
+        if event.get("t") == "handoff" and mode in ("immediate-manual", "immediate-add", "retry-late",
+                                               "cellular-to-wifi-on-retry", "cellular-to-wired-manual"):
             handle_handoff(event)
         if event.get("t") == "choice_update":
             handle_update(event)

@@ -29,7 +29,7 @@ if opened:
     with (home / "helper-tokens").open("a") as out:
         out.write(callback.split("/")[-2] + "\n")
     calls = (home / "helper-calls").read_text()
-    if operation == "check" and calls == "check\n" and mode in ("immediate-manual", "immediate-add", "retry-late", "blocked-launch"):
+    if operation == "check" and calls == "check\n" and mode in ("immediate-manual", "immediate-add", "retry-late", "blocked-launch", "cellular-to-wifi-on-retry", "cellular-to-wired-manual"):
         (home / "checking").touch()
         time.sleep(30)
     if mode == "missing-helper" and not (home / "installed").exists():

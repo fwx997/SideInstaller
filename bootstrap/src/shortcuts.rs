@@ -251,6 +251,12 @@ fn setup_title(result: &Outcome) -> &'static str {
 }
 
 async fn check_with_choice(url: &str) -> SetupAction {
+    // A retry or return from the share sheet can follow a network change.
+    // Re-evaluate it before presenting any link or launching another check.
+    if crate::mobile::refresh_network().await != crate::bridge::InternetPath::Cellular
+        || crate::mobile::wireguard_active() {
+        return SetupAction::Manual;
+    }
     let Some(page) = web::page() else { return SetupAction::Manual; };
     let choice = page.begin_choice_with_file(NAME, &["打开快捷指令", "安装快捷指令", "手动连接"],
         1, url, "三合一网络助手.shortcut");
@@ -311,9 +317,11 @@ async fn add_helper() -> bool {
 pub async fn prepare() -> Result<bool> {
     if crate::mobile::refresh_network().await != crate::bridge::InternetPath::Cellular { return Ok(false); }
     crate::mobile::check_recovery_transport()?;
-    if web::page().is_none() || !ensure_ready().await? { return Ok(false); }
+    if web::page().is_none() { return Ok(false); }
+    let ready = ensure_ready().await?;
     if crate::mobile::refresh_network().await != crate::bridge::InternetPath::Cellular { return Ok(false); }
     crate::mobile::check_recovery_transport()?;
+    if !ready { return Ok(false); }
     let Some(path) = PENDING_FILE.get() else { return Ok(false); };
     prepare_with(path, run("tunnel-prepare")).await
 }
