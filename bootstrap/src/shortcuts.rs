@@ -310,8 +310,10 @@ async fn add_helper() -> bool {
 /// Returns false only when the user can safely follow the existing manual path.
 pub async fn prepare() -> Result<bool> {
     if crate::mobile::refresh_network().await != crate::bridge::InternetPath::Cellular { return Ok(false); }
+    crate::mobile::check_recovery_transport()?;
     if web::page().is_none() || !ensure_ready().await? { return Ok(false); }
     if crate::mobile::refresh_network().await != crate::bridge::InternetPath::Cellular { return Ok(false); }
+    crate::mobile::check_recovery_transport()?;
     let Some(path) = PENDING_FILE.get() else { return Ok(false); };
     prepare_with(path, run("tunnel-prepare")).await
 }

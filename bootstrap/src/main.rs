@@ -50,6 +50,12 @@ mod ui;
 mod web;
 mod zh;
 
+// Use the same loopback profile and responder as the iOS application.
+#[path = "../../rust-core/src/ffi_util.rs"]
+pub mod ffi_util;
+#[path = "../../rust-core/src/wireguard.rs"]
+pub mod wireguard;
+
 // rust-core's saved-session sign-in, compiled here unchanged so siboot signs in
 // exactly as SideInstaller does (anisette identity rules, -80046 skip, token
 // reuse). `crate::error_text` is the path it expects.
@@ -385,12 +391,15 @@ fn main() -> ExitCode {
             }
         });
     }
+    let serve_wireguard = args.device.ip() == DEFAULT_DEVICE_IP && web::available();
+    if serve_wireguard { wireguard::start(); }
     let outcome = runtime.block_on(async {
         tokio::select! {
             outcome = pipeline(&args) => outcome,
             _ = tokio::signal::ctrl_c() => Err(Fail::by_user("Stopped with Ctrl-C.")),
         }
     });
+    if serve_wireguard { wireguard::stop(); }
     let code = match outcome {
         Ok(()) => {
             runtime.block_on(mobile::wrap_up());

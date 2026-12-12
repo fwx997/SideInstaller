@@ -43,6 +43,25 @@ pub fn is_on() -> bool {
 pub fn network_is_cellular() -> bool { NETWORK.load(Ordering::Relaxed) == InternetPath::Cellular as u8 }
 pub fn network_is_wifi() -> bool { NETWORK.load(Ordering::Relaxed) == InternetPath::Wifi as u8 }
 
+// A bound UDP port alone says nothing about which VPN serves this device.
+pub fn wireguard_active() -> bool {
+    let (state, seen) = crate::wireguard::status();
+    state == crate::wireguard::STATUS_ANSWERING && seen.is_some_and(|age| age < Duration::from_secs(15))
+}
+
+pub fn check_recovery_transport() -> Result<()> {
+    recovery_transport(network_is_cellular(), wireguard_active())
+}
+
+fn recovery_transport(cellular: bool, wireguard: bool) -> Result<()> {
+    if !cellular || !wireguard { return Ok(()); }
+    Err(Fail {
+        keep_pairing: true,
+        ..Fail::new("WireGuard 无法在飞行模式下保持连接，请切换至 Wi-Fi 后重试。",
+                    "Mobile Data Mode unavailable over WireGuard")
+    })
+}
+
 pub async fn refresh_network() -> InternetPath {
     let path = Bridge::from_env().internet_path().await;
     NETWORK.store(path as u8, Ordering::Relaxed);
@@ -377,6 +396,15 @@ pub async fn online() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_cellular_recovery_over_wireguard_is_unsupported() {
+        for (cellular, wireguard) in [(false, false), (false, true), (true, false)] {
+            assert!(recovery_transport(cellular, wireguard).is_ok());
+        }
+        let error = recovery_transport(true, true).unwrap_err();
+        assert!(error.keep_pairing && error.advice.contains("Wi-Fi"));
+    }
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     use tokio::net::TcpListener;

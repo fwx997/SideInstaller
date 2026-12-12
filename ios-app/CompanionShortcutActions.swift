@@ -36,8 +36,7 @@ enum CompanionShortcutActions {
         case "InstallIPAFromURLIntent":
             return try await installURL(parameters)
         case "IsTunnelConnectedIntent":
-            await Engine.shared.settleNetworkStatus()
-            return answer(Engine.shared.vpnConnected)
+            return answer(await Engine.shared.loopbackIsUsable())
         case "ConnectLocalDevVPNIntent":
             return try await connectVPN()
         case "GetPairingFileIntent":
@@ -100,14 +99,9 @@ enum CompanionShortcutActions {
 
     private static func ensureTunnel() async throws {
         let engine = Engine.shared
-        await engine.settleNetworkStatus()
-        guard !engine.vpnConnected else { return }
-        guard engine.startsVPNWhenNeeded else {
-            throw ShortcutError(ErrorHelp.explained(L("LocalDevVPN isn't connected. Connect it before this action runs: Shortcuts' Set VPN action can, or turn on “Start LocalDevVPN when needed” in SideInstaller's Settings.")))
-        }
-        guard await engine.tunnelUp() else {
+        guard await engine.loopbackIsUsable() else {
             try Task.checkCancellation()
-            throw ShortcutError(L("LocalDevVPN isn't connected. Connect it, then try again."))
+            throw ShortcutError(Loopback.notOnMessage(deviceIP: engine.deviceHost))
         }
     }
 
@@ -163,7 +157,7 @@ enum CompanionShortcutActions {
         await engine.settleNetworkStatus()
         if !engine.vpnConnected {
             guard await engine.startLocalDevVPN() else {
-                throw ShortcutError(L("Install LocalDevVPN from the App Store and open it."))
+                throw ShortcutError(Loopback.notOnMessage(deviceIP: engine.deviceHost))
             }
             var foregroundWait: TimeInterval = 0
             while foregroundWait < 15 {
@@ -176,7 +170,10 @@ enum CompanionShortcutActions {
                 throw ShortcutError(L("LocalDevVPN isn't connected. Connect it, then try again."))
             }
         }
-        return answer(true, dialog: L("LocalDevVPN is connected."))
+        guard await engine.wireGuardProblem() == nil else {
+            throw ShortcutError(Loopback.notOnMessage(deviceIP: engine.deviceHost))
+        }
+        return answer(true, dialog: L("On"))
     }
 
     private static func exportPairing() throws -> [String: Any] {

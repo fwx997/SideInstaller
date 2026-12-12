@@ -407,6 +407,7 @@ impl Device {
         if mobile::refresh_network().await != InternetPath::Cellular {
             return if self.briefly_checked || self.search_incomplete { self.look(true).await } else { Ok(self.at) };
         }
+        mobile::check_recovery_transport()?;
         mobile::enable();
         let addr = self.asked;
         self.recover_mobile_data_with(paired, ui::interactive(), async move {
@@ -742,6 +743,11 @@ async fn probe_with_vpn(
         Err(miss @ (Miss::Unreachable(_) | Miss::Silent(_))) => miss,
         outcome => return outcome,
     };
+    if mobile::wireguard_active() {
+        // A WireGuard handshake can outlast the first dial. Do not replace
+        // an active tunnel by opening LocalDevVPN during the handshake.
+        return probe(addr).await;
+    }
     let raw = match &missed {
         Miss::Unreachable(why) | Miss::Silent(why) => why.raw.as_str(),
         _ => unreachable!("only route failures reach recovery"),
