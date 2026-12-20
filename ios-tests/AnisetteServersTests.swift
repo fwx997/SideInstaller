@@ -46,6 +46,20 @@ struct AnisetteServerTests {
         #expect(order.contains(windows))
     }
 
+    /// It took the identities of mac-ani.jkcoxson.com and ani.iloader.app, and
+    /// they took its (2026-12-14).
+    @Test("iLoader's second server is on the macOS library, before the two iLoader dropped")
+    func iLoaderSecondServer() {
+        let ani2 = "https://ani2.iloader.app"
+        #expect(servers.contains { $0.address == ani2 })
+        #expect(AnisetteServer.library(of: ani2) == .mac)
+        let order = AnisetteServer.candidates(pick: jkcoxsonMac, servers: servers)
+        let at = order.firstIndex(of: ani2)!
+        #expect(at > order.firstIndex(of: "https://ani3.stikstore.app")!)
+        #expect(at < order.firstIndex(of: "https://ani.jkcoxson.com")!)
+        #expect(at < order.firstIndex(of: lillq)!)
+    }
+
     @Test("Any other pick goes first, then lillq")
     func otherPicks() {
         for pick in [android, windows] {
@@ -98,7 +112,19 @@ struct AnisetteServerTests {
         #expect(prefs["menuAnisetteURL"] as? String == lillq)
         prefs["menuAnisetteURL"] = android
         _ = SideStoreAnisetteHandoff.applySettings(to: &prefs)
+        #expect(prefs["menuAnisetteURL"] as? String == android)
+        #expect(prefs["disableAnisetteRotation"] as? Bool == true)
+    }
+
+    @Test("Rotation is seeded once and explicit preferences survive a reinstall")
+    func rotationDefaults() {
+        var prefs: [String: Any] = [:]
+        _ = SideStoreAnisetteHandoff.applySettings(to: &prefs)
+        #expect(prefs["disableAnisetteRotation"] as? Bool == false)
         #expect(prefs["menuAnisetteURL"] as? String == sideStoreNew)
+        prefs["useOnDeviceAnisette"] = true
+        #expect(SideStoreAnisetteHandoff.applySettings(to: &prefs).isEmpty)
+        #expect(prefs["useOnDeviceAnisette"] as? Bool == true)
     }
 
     @Test("SideStore is given a Mac that says “Mac OS X” unless it has a working one")

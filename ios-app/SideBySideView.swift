@@ -442,7 +442,7 @@ final class SideBySideManager: ObservableObject {
 
     /// This iPhone's Wi-Fi address, shown as an example of what theirs looks like.
     var ownWiFiAddress: String? {
-        NetworkStatus.interfaces().first { $0.name == "en0" }?.ipv4
+        NetworkStatus.wifiAddress()
     }
 
     /// True when the Apple ID saved on this iPhone is the one picked, and
@@ -1761,7 +1761,7 @@ final class SideBySideManager: ObservableObject {
             guard !changes.isEmpty else { return }
             engine.log("Set \(appName)'s anisette the way SideStore's users get past Apple's -80046 and HTTP 503s: \(changes.joined(separator: ", ")) (/\(prefsPath)).")
         } catch {
-            engine.log("⚠️ Couldn't set \(appName)'s anisette settings (\(short(error))). If its sign-in fails with -80046 or HTTP 503, turn off On-device Anisette and Auto Rotation in its settings, pick “SideStore (New)”, and set its client info to say “Mac OS X” where it says “macOS”.")
+            engine.log("⚠️ Couldn't set \(appName)'s anisette settings (\(short(error))). If its sign-in fails with -80046 or HTTP 503, check the Anisette server in its settings, enable Auto Rotation, and set its client info to say “Mac OS X” where it says “macOS”.")
         }
     }
 

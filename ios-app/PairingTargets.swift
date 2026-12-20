@@ -803,15 +803,7 @@ enum LiveContainerSideStorePairing {
 /// The anisette settings SideStore signs in with, set when SideInstaller
 /// installs it.
 ///
-/// SideStore starts on its own on-device anisette and on ani.sidestore.io,
-/// both Apple's Android ADI library, with auto-rotation through the community
-/// list. Since 2026-10-21 Apple refuses the sign-in token for that anisette
-/// (-80046), and SideStore's users got past it by turning on-device anisette
-/// and auto-rotation off, picking a macOS-ADI server ("SideStore (New)" or
-/// "jkcoxson"), keeping the default headers and resetting adi.pb (SideStore
-/// #1685, #1686). The reset can't be done from here: adi.pb is in SideStore's
-/// keychain, and SideStore doesn't provision again by itself when a server
-/// refuses one made on another library.
+/// Seed the remote default once. Server selection and rotation belong to SideStore.
 enum SideStoreAnisetteHandoff {
     /// "SideStore (New)" on SideStore's list (servers.sidestore.io), spelled
     /// as the list has it: SideStore starts on the first server when the one
@@ -828,27 +820,18 @@ enum SideStoreAnisetteHandoff {
     static let clientInfo = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
     static let userAgent = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
 
-    /// Sets SideStore's settings (`prefs`, its preferences plist) to sign in
-    /// that way, and returns what changed, for the log. A macOS-ADI server or
-    /// lillq (which tells SideStore's users how to add it) already picked is
-    /// kept, and so is client info saved for a Mac that `keepsClientInfo`.
-    /// Anything else (none saved, so SideStore's default; a Windows PC or an
-    /// Android phone, as guides for -80045 had people save; a Mac spelled
-    /// `macOS`, or older than macOS 10.13) becomes `clientInfo`.
+    /// Seed a new installation without replacing the user's server or rotation choice.
     static func applySettings(to prefs: inout [String: Any]) -> [String] {
         var changes: [String] = []
-        if prefs["useOnDeviceAnisette"] as? Bool != false {
+        if prefs["useOnDeviceAnisette"] == nil {
             prefs["useOnDeviceAnisette"] = false
             changes.append("on-device anisette off")
         }
-        if prefs["disableAnisetteRotation"] as? Bool != true {
-            prefs["disableAnisetteRotation"] = true
-            changes.append("auto-rotation off")
+        if prefs["disableAnisetteRotation"] == nil {
+            prefs["disableAnisetteRotation"] = false
+            changes.append("auto-rotation on")
         }
-        let picked = (prefs["menuAnisetteURL"] as? String) ?? ""
-        let pickedHost = URL(string: picked)?.host?.lowercased() ?? ""
-        if !AnisetteServer.macADIHosts.contains(pickedHost),
-           !AnisetteServer.poolHosts.contains(pickedHost) {
+        if (prefs["menuAnisetteURL"] as? String ?? "").isEmpty {
             prefs["menuAnisetteURL"] = server
             changes.append("server “SideStore (New)”")
         }

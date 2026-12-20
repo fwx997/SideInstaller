@@ -86,8 +86,12 @@ fn update_settings(prefs: &mut Dictionary, server: &str, device_ip: &str) {
     }
     if !prefs.contains_key("menuAnisetteURL") {
         prefs.insert("menuAnisetteURL".into(), server.into());
+    }
+    if !prefs.contains_key("useOnDeviceAnisette") {
         prefs.insert("useOnDeviceAnisette".into(), false.into());
-        prefs.insert("disableAnisetteRotation".into(), true.into());
+    }
+    if !prefs.contains_key("disableAnisetteRotation") {
+        prefs.insert("disableAnisetteRotation".into(), false.into());
     }
     if !prefs.contains_key("tunnelOverridePeerIp") {
         prefs.insert("tunnelOverridePeerIp".into(), device_ip.into());
@@ -169,6 +173,17 @@ mod tests {
         assert!(!rp.contains_key("HostID"));
         assert!(!ld.contains_key("private_key"));
         assert_eq!(ld["UDID"].as_string(), Some("test-udid"));
+    }
+
+    #[test]
+    fn rotation_is_opt_out_and_survives_setup() {
+        let mut prefs = Dictionary::new();
+        update_settings(&mut prefs, "first", "10.7.0.1");
+        assert_eq!(prefs["disableAnisetteRotation"].as_boolean(), Some(false));
+        prefs.insert("disableAnisetteRotation".into(), true.into());
+        update_settings(&mut prefs, "second", "10.7.0.2");
+        assert_eq!(prefs["disableAnisetteRotation"].as_boolean(), Some(true));
+        assert_eq!(prefs["menuAnisetteURL"].as_string(), Some("first"));
     }
 
     #[test]
