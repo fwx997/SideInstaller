@@ -39,6 +39,19 @@ pub const PHONE_CODE_REFUSED: &str =
 /// code to the trusted devices, and the code is asked for anyway.
 pub const DEVICE_CODE_UNCONFIRMED: &str = "Apple didn't confirm sending a code to your Apple devices. If one arrived, enter it; if not, try another way.";
 
+/// Identify the calling app only during the sign-in exchange.
+fn app_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    #[cfg(not(feature = "siboot-client"))]
+    headers.insert(
+        "X-Apple-I-Client-Bundle-Id",
+        HeaderValue::from_static("com.frizzlem.sideinstaller"),
+    );
+    let app = if cfg!(feature = "siboot-client") { "siboot" } else { "SideInstaller" };
+    headers.insert("X-Apple-Client-App-Name", HeaderValue::from_static(app));
+    headers
+}
+
 pub struct AppleAccount {
     pub email: String,
     pub spd: Option<plist::Dictionary>,
@@ -933,7 +946,7 @@ impl AppleAccount {
 
         let mut response = self
             .grandslam_client
-            .plist_request(&gs_service_url, &init_request(&cpd), None, true)
+            .plist_request(&gs_service_url, &init_request(&cpd), Some(app_headers()), true)
             .await
             .context("Failed to send initial login request")?;
 
@@ -953,7 +966,7 @@ impl AppleAccount {
                 .get_client_provided_data();
             response = self
                 .grandslam_client
-                .plist_request(&gs_service_url, &init_request(&cpd), None, true)
+                .plist_request(&gs_service_url, &init_request(&cpd), Some(app_headers()), true)
                 .await
                 .context("Failed to send initial login request after the anisette resync")?;
         }
@@ -1020,7 +1033,7 @@ impl AppleAccount {
 
         debug!("Sending proof login request");
 
-        let mut close_headers = HeaderMap::new();
+        let mut close_headers = app_headers();
         close_headers.insert("Connection", HeaderValue::from_static("close"));
 
         let response2 = self
@@ -1649,6 +1662,22 @@ mod unreachable_tests {
         assert!(is_unreachable(&get(&format!("http://127.0.0.1:{port}/v3/client_info"))));
         assert!(is_unreachable(&get("http://no-such-host.invalid/v3/client_info")));
         assert!(!is_unreachable(&report!("Failed to read the anisette server's client info").into()));
+    }
+}
+
+#[cfg(test)]
+mod client_header_tests {
+    #[test]
+    fn the_login_client_matches_the_host() {
+        let headers = super::app_headers();
+        let name = &headers["X-Apple-Client-App-Name"];
+        if cfg!(feature = "siboot-client") {
+            assert_eq!(name, "siboot");
+            assert!(!headers.contains_key("X-Apple-I-Client-Bundle-Id"));
+        } else {
+            assert_eq!(name, "SideInstaller");
+            assert_eq!(headers["X-Apple-I-Client-Bundle-Id"], "com.frizzlem.sideinstaller");
+        }
     }
 }
 

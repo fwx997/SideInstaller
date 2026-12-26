@@ -309,6 +309,7 @@ const EXACT: &[(&str, &str)] = &[
     ("No developer team picked.", "未选择开发团队。"),
     ("Signed in, but Apple didn't list a developer team.", "已登录，但 Apple 未返回开发团队。"),
     ("Sign-in cancelled.", "登录已取消。"),
+    ("Apple declined sign-in before checking the password (-20970).", "Apple 在验证密码前拒绝了登录（-20970）。"),
     ("Apple rejected the Apple Account or password. Check them and run siboot again. If you're sure they're right, Apple may be limiting sign-ins: wait a while first.", "Apple 拒绝了账户或密码。请检查后重试；若确认无误，可能是登录频率受限，请稍后再试。"),
     ("Apple is limiting sign-in attempts for now. Wait a while, then run siboot again.", "Apple 暂时限制登录尝试，请稍后再试。"),
     ("Send it to your Apple devices", "发送到你的 Apple 设备"),

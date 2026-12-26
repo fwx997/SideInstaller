@@ -1338,8 +1338,8 @@ final class Engine {
                 // Bad credentials fail everywhere, and retrying risks a lockout.
                 if Self.isCredentialError(failure) {
                     signInStatus = "sign-in failed"
-                    log("Apple ID credentials rejected: \(failure)")
-                    throw EngineError.message(Self.credentialErrorMessage)
+                    log("Apple declined sign-in.")
+                    throw EngineError.message(Self.credentialErrorMessage(failure))
                 }
                 // Not logged in through a server on Apple's Android library
                 // (-80046): nothing reached Apple, and the server isn't at fault.
@@ -1513,14 +1513,17 @@ final class Engine {
     /// GrandSlam codes meaning the credentials themselves were rejected.
     private static let credentialErrorCodes = [
         "-20101",   // invalid username/password
-        "-20970",   // "Your account information was entered incorrectly." (no such Apple ID, since 2026-10-15; was -20101)
+        "-20970",   // Apple declined the initial request before checking the password.
         "-22406",   // "Enter the correct password for this Apple Account."
     ]
 
     /// Shown when Apple rejects the credentials. Includes a rate-limit hint because
     /// Apple can also return -22406 for a correct password while throttling.
-    static var credentialErrorMessage: String {
-        L("Incorrect Apple ID or password. Check your Apple Account email and password, then try again.")
+    static func credentialErrorMessage(_ raw: String) -> String {
+        if raw.contains("-20970") {
+            return L("Apple declined sign-in before checking the password (-20970).")
+        }
+        return L("Incorrect Apple ID or password. Check your Apple Account email and password, then try again.")
             + " " + L("If you're sure the password is right, Apple may be limiting sign-in attempts: wait a while before trying again.")
     }
 
@@ -2528,6 +2531,9 @@ final class Engine {
             }
         } else {
             throw EngineError.message(L("%@ isn't installed yet — install must run first.", source.displayName))
+        }
+        guard source.receivesPairingFile(signedBundleID: signedAppBundleID()) else {
+            return Handed()
         }
         log("Resolved \(appName) bundle id: \(bundleID)")
         if signedAppIsMadeira(source) {

@@ -671,6 +671,8 @@ let japaneseStrings: [String: String] = [
     // MARK: - Engine failures
 
     "Two-factor verification was cancelled.": "二段階認証がキャンセルされました。",
+    "Apple declined sign-in before checking the password (-20970).":
+        "Apple はパスワードを確認する前にこのサインインを拒否しました（エラー -20970）。Apple ID のメールアドレスに入力ミスがないか確認してください。正しい場合、原因は Apple 側にある可能性が高く、パスワードを変更したり何度も試したりしても解決しません。試行回数が多すぎるとアカウントがロックされることがあります。しばらくしてから再度お試しください。",
     "Incorrect Apple ID or password. Check your Apple Account email and password, then try again.":
         "Apple ID またはパスワードが正しくありません。Apple アカウントのメールアドレスとパスワードを確認してから、再度お試しください。",
     "Apple ID sign-in failed on %@. Error: %@":

@@ -753,6 +753,8 @@ let portugueseStrings: [String: String] = [
     // MARK: - Engine failures
 
     "Two-factor verification was cancelled.": "A verificação em duas etapas foi cancelada.",
+    "Apple declined sign-in before checking the password (-20970).":
+        "A Apple recusou este login antes de verificar a senha (erro -20970). Confira se o e-mail do Apple ID não tem erro de digitação. Se estiver certo, a causa provavelmente está do lado da Apple: trocar a senha ou insistir não vai ajudar, e tentativas demais podem bloquear a conta. Tente de novo mais tarde.",
     "Incorrect Apple ID or password. Check your Apple Account email and password, then try again.":
         "Apple ID ou senha incorretos. Confira o e-mail e a senha da sua conta Apple e tente de novo.",
     "Apple ID sign-in failed on %@. Error: %@":

@@ -19,15 +19,19 @@ extension AnisetteServer {
     }
 
     /// The default server for a first sign-in, and the fallback when a saved
-    /// one can't be honoured: lillq's pool (`ADILibrary.pool`), since 2.1.1.
+    /// one can't be honoured: iLoader's, since 2.7.0.
     ///
     /// Since 2026-10-21 Apple refuses the sign-in token for anisette from its
     /// Android library (-80046), so the servers on its macOS library are the
-    /// ones left, and until 2.1.0 the default was "SideStore (New)"
-    /// (new.ani.sidestore.io), one of them. lillq runs a pool of its own on
-    /// the macOS library, checks hourly which clients Apple lets through, and
-    /// hands out one that passes.
-    static let fallback = AnisetteServer(name: "lillq", address: "https://anisette.lillq.me")
+    /// ones left. Until 2.1.0 the default was "SideStore (New)"
+    /// (new.ani.sidestore.io), one of them, and from 2.1.1 to 2.6.0 lillq's
+    /// pool (`ADILibrary.pool`), which has gone offline "indefinitely" (its own
+    /// page, 2026-12-24). iLoader's is what isideload itself defaults to, and
+    /// it provisioned and answered every time when measured that day.
+    static let fallback = AnisetteServer(name: "iLoader (Mac ADI)", address: "https://ani.iloader.app")
+
+    /// lillq's pool, on the list for when it comes back.
+    static let lillq = AnisetteServer(name: "lillq", address: "https://anisette.lillq.me")
 
     /// The default until 1.5.2, on Apple's Android ADI library. It wasn't
     /// saved while it stayed the default, so it's what anyone who signed in
@@ -35,15 +39,15 @@ extension AnisetteServer {
     static let legacyDefault = AnisetteServer(name: "SideStore", address: "https://ani.sidestore.io")
 
     /// Servers on Apple's macOS ADI library that aren't on the community list,
-    /// added to it. lillq comes first, as the default; iLoader lists
-    /// StikStore's next to jkcoxson's, isideload defaults to its own since
-    /// 2026-10-22, and iLoader added its second one in 2.4.4 (2026-12-03).
+    /// added to it. iLoader's comes first, as the default (isideload's too,
+    /// since 2026-10-22), and it added its second one in 2.4.4 (2026-12-03);
+    /// it lists StikStore's next to jkcoxson's.
     static let extras: [AnisetteServer] = [
         fallback,
+        AnisetteServer(name: "iLoader 2 (Mac ADI)", address: "https://ani2.iloader.app"),
         AnisetteServer(name: "StikStore (Mac ADI)", address: "https://ani3.stikstore.app"),
         AnisetteServer(name: "StikStore 2 (Mac ADI)", address: "https://ani2.stikstore.app"),
-        AnisetteServer(name: "iLoader (Mac ADI)", address: "https://ani.iloader.app"),
-        AnisetteServer(name: "iLoader 2 (Mac ADI)", address: "https://ani2.iloader.app"),
+        lillq,
     ]
 
     /// Snapshot of the community list, shown on launch and used when the live
@@ -183,9 +187,7 @@ extension AnisetteServer {
     /// The pick keeps its anisette identity, and with it the saved developer
     /// token and Apple's trust in that machine, and so do the servers on its
     /// library; lillq's identities work nowhere else, so a lillq pick is alone
-    /// in its group. From 2.1.1 lillq is the default (`fallback`), so a first
-    /// sign-in starts there, and it's the first server after the pick's
-    /// library. The Android-ADI servers are left out: since 2026-10-21 Apple
+    /// in its group. New sign-ins prefer iLoader. The Android-ADI servers are left out: since 2026-10-21 Apple
     /// takes the password and the code through them and then refuses the
     /// sign-in token (-80046). An Android pick is still tried first, on its
     /// own, for its saved token; isideload doesn't log in through it

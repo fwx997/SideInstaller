@@ -672,6 +672,8 @@ let koreanStrings: [String: String] = [
     // MARK: - Engine failures
 
     "Two-factor verification was cancelled.": "2단계 인증이 취소되었습니다.",
+    "Apple declined sign-in before checking the password (-20970).":
+        "Apple이 암호를 확인하기 전에 이 로그인을 거부했습니다(오류 -20970). Apple ID의 이메일 주소에 오타가 없는지 확인하세요. 주소가 맞다면 원인은 Apple 쪽에 있을 가능성이 높습니다. 암호를 바꾸거나 여러 번 시도해도 소용이 없으며, 너무 많이 시도하면 계정이 잠길 수 있습니다. 나중에 다시 시도하세요.",
     "Incorrect Apple ID or password. Check your Apple Account email and password, then try again.":
         "Apple ID 또는 암호가 올바르지 않습니다. Apple 계정의 이메일과 암호를 확인한 뒤 다시 시도하세요.",
     "Apple ID sign-in failed on %@. Error: %@":

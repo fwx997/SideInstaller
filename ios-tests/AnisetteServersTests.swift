@@ -3,6 +3,7 @@ import Testing
 @testable import SideInstaller
 
 private let lillq = "https://anisette.lillq.me"
+private let iLoader = "https://ani.iloader.app"
 private let sideStoreNew = "https://new.ani.sidestore.io"
 private let jkcoxsonMac = "https://mac-ani.jkcoxson.com"
 private let windows = "https://win.ani.sidestore.io"
@@ -12,10 +13,22 @@ private let android = "https://ani.sidestore.io"
 struct AnisetteServerTests {
     private let servers = AnisetteServer.bundledDefaults
 
-    @Test("lillq is the default, on the list, and its own library")
-    func lillqIsTheDefault() {
-        #expect(AnisetteServer.fallback.address == lillq)
-        #expect(servers.contains { $0.address == lillq })
+    @Test("An early refusal is distinct from an incorrect password")
+    func initialRefusal() {
+        #expect(Engine.isCredentialError("Apple -20970"))
+        #expect(Engine.credentialErrorMessage("-20970") != Engine.credentialErrorMessage("-22406"))
+    }
+
+    @Test("The default is on the list, and on the macOS library")
+    func theDefault() {
+        #expect(AnisetteServer.fallback.address == iLoader)
+        #expect(servers.filter { $0.address == iLoader }.count == 1)
+        #expect(AnisetteServer.library(of: iLoader) == .mac)
+    }
+
+    @Test("lillq is still on the list, and its own library")
+    func lillqIsItsOwnLibrary() {
+        #expect(servers.filter { $0.address == lillq }.count == 1)
         #expect(AnisetteServer.library(of: lillq) == .pool)
         #expect(AnisetteServer.library(of: lillq + "/") == .pool)
         #expect(AnisetteServer.library(of: sideStoreNew) == .mac)
@@ -23,11 +36,11 @@ struct AnisetteServerTests {
         #expect(AnisetteServer.ADILibrary.pool.client == .mac)
     }
 
-    @Test("A first sign-in starts on lillq, then the macOS servers, then Windows")
+    @Test("First sign-in prefers iLoader, with no duplicates")
     func firstSignIn() {
         let order = AnisetteServer.candidates(pick: AnisetteServer.fallback.address, servers: servers)
-        #expect(order.first == lillq)
-        #expect(order.dropFirst().first == sideStoreNew)
+        #expect(order.first == iLoader)
+        #expect(order.filter { $0 == iLoader }.count == 1)
         #expect(order.filter { $0 == lillq }.count == 1)
         #expect(!order.contains(android))
         let kinds = order.map { AnisetteServer.library(of: $0, in: servers) }

@@ -710,6 +710,8 @@ let turkishStrings: [String: String] = [
     // MARK: - Engine failures
 
     "Two-factor verification was cancelled.": "İki adımlı doğrulama iptal edildi.",
+    "Apple declined sign-in before checking the password (-20970).":
+        "Apple bu oturum açma isteğini parolayı kontrol etmeden reddetti (hata -20970). Apple kimliğinin e-posta adresinde yazım hatası olmadığını kontrol et. Adres doğruysa sorun büyük olasılıkla Apple tarafında: parolayı değiştirmek veya tekrar tekrar denemek işe yaramaz, çok fazla deneme de hesabı kilitleyebilir. Daha sonra yeniden dene.",
     "Incorrect Apple ID or password. Check your Apple Account email and password, then try again.":
         "Yanlış Apple kimliği veya parola. Apple Hesabı e-posta ve parolanı kontrol et, sonra yeniden dene.",
     "Apple ID sign-in failed on %@. Error: %@": "%@ üzerinde Apple kimliği oturum açma başarısız. Hata: %@",

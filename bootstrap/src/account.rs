@@ -50,19 +50,19 @@ use crate::{ui, web, Args, Command};
 /// servers are left out, as there: Apple refuses the token they lead to
 /// (-80046) after the password and code have gone through.
 pub const SERVERS: &[&str] = &[
-    POOL,
+    "https://ani.iloader.app",
     "https://new.ani.sidestore.io",
     "https://mac-ani.jkcoxson.com",
-    "https://ani.iloader.app",
     "https://ani3.stikstore.app",
     "https://ani.jkcoxson.com",
     "https://ani2.stikstore.app",
+    POOL,
     "https://win.ani.sidestore.io",
 ];
 
 /// anisette.lillq.me, a pool of servers that checks hourly which clients Apple
 /// lets through and hands out one that passes (SideInstaller's
-/// `ADILibrary.pool`), first since 0.20.1. Its anisette identities work on no
+/// `ADILibrary.pool`), after the macOS servers since 0.22.1-triple.19. Its anisette identities work on no
 /// other server, and theirs not on it, so it's tried after the servers that
 /// share the last good one's identity: a saved token only works with the
 /// identity it was issued to.
@@ -736,7 +736,10 @@ const CANCELLED: &str = "Sign-in cancelled.";
 /// same answer, and retrying risks Apple locking it.
 fn stops_sign_in(error: &str) -> Option<&'static str> {
     // Codes from SideInstaller's `Engine.credentialErrorCodes`.
-    if ["-20101", "-20970", "-22406"]
+    if error.contains("-20970") {
+        return Some("Apple declined sign-in before checking the password (-20970).");
+    }
+    if ["-20101", "-22406"]
         .iter()
         .any(|c| error.contains(c))
     {
@@ -1037,7 +1040,7 @@ mod tests {
         assert_eq!(candidates(None, None)[0], SERVERS[0]);
         assert_eq!(
             candidates(None, None)[..2],
-            ["https://anisette.lillq.me", "https://new.ani.sidestore.io"]
+            ["https://ani.iloader.app", "https://new.ani.sidestore.io"]
         );
         // lillq's identities work nowhere else: after a macOS server, the
         // others that take its identity (and its saved token) come first.
@@ -1046,9 +1049,12 @@ mod tests {
         assert_eq!(lillq, SERVERS.len() - 2, "{after_mac:?}");
         assert_eq!(after_mac.last().unwrap(), WINDOWS_SERVER);
         assert_eq!(after_mac.len(), SERVERS.len());
-        // After lillq or the Windows server, lillq's next in line anyway.
-        assert_eq!(candidates(None, Some(POOL)), SERVERS);
-        assert_eq!(candidates(None, Some(WINDOWS_SERVER))[1], POOL);
+        // A saved choice still wins, including a saved pool.
+        let after_pool = candidates(None, Some(POOL));
+        assert_eq!(after_pool[0], POOL);
+        assert_eq!(after_pool[1], SERVERS[0]);
+        assert_eq!(after_pool.len(), SERVERS.len());
+        assert_eq!(candidates(None, Some(WINDOWS_SERVER))[1], SERVERS[0]);
         assert_eq!(
             candidates(
                 Some("https://example.org/"),
@@ -1060,6 +1066,7 @@ mod tests {
 
     #[test]
     fn credential_errors_stop_and_server_errors_move_on() {
+        assert_eq!(stops_sign_in("login failed: -20970"), Some("Apple declined sign-in before checking the password (-20970)."));
         assert!(stops_sign_in("login failed: -22406 Enter the correct password").is_some());
         assert!(stops_sign_in("login failed: HTTP 429").is_some());
         assert!(stops_sign_in("login failed: No 2FA code provided, aborting").is_some());

@@ -729,6 +729,8 @@ let chineseStrings: [String: String] = [
     // MARK: - Engine failures
 
     "Two-factor verification was cancelled.": "双重认证验证已取消。",
+    "Apple declined sign-in before checking the password (-20970).":
+        "Apple 在验证密码前拒绝了登录（-20970）。",
     "Incorrect Apple ID or password. Check your Apple Account email and password, then try again.":
         "Apple ID 或密码不正确。请检查你的 Apple 账户电子邮件和密码，然后重试。",
     "Apple ID sign-in failed on %@. Error: %@":

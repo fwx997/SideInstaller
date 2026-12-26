@@ -1,6 +1,6 @@
 [package]
 name = "siboot"
-version = "0.22.1-triple.18"
+version = "0.22.1-triple.19"
 edition = "2021"
 description = "PC-free bootstrap that pairs and installs SideInstaller onto the iPhone it runs on, from Open Minis's Linux shell"
 license = "MIT"
@@ -44,6 +44,7 @@ idevice = { path = "../rust-core/vendor/idevice", default-features = false, feat
 # with `install` off as in rust-core (the install goes over our own tunnel) and
 # fs-storage instead of a keyring, which iSH doesn't have.
 isideload = { path = "../rust-core/vendor/isideload", default-features = false, features = [
+    "siboot-client",
   "fs-storage",
 ] }
 

@@ -11,6 +11,7 @@ keywords = ["ios", "sideload"]
 readme = "README.md"
 
 [features]
+siboot-client = []
 default = ["install", "keyring-storage"]
 install = ["dep:idevice"]
 keyring-storage = ["dep:keyring"]

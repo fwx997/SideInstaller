@@ -761,6 +761,8 @@ let frenchStrings: [String: String] = [
 
     "Two-factor verification was cancelled.":
         "La validation en deux étapes a été annulée.",
+    "Apple declined sign-in before checking the password (-20970).":
+        "Apple a refusé cette connexion avant de vérifier le mot de passe (erreur -20970). Vérifiez que l'adresse e-mail de l'identifiant Apple ne contient pas de faute de frappe. Si elle est correcte, la cause se trouve très probablement du côté d'Apple : changer de mot de passe ou multiplier les tentatives n'y fera rien, et trop de tentatives peuvent verrouiller le compte. Réessayez plus tard.",
     "Incorrect Apple ID or password. Check your Apple Account email and password, then try again.":
         "Identifiant Apple ou mot de passe incorrect. Vérifiez l'e-mail et le mot de passe de votre compte Apple, puis réessayez.",
     "Apple ID sign-in failed on %@. Error: %@":

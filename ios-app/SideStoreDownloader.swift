@@ -380,6 +380,17 @@ enum InstallSource: String, CaseIterable, Identifiable {
         }
     }
 
+    func receivesPairingFile(signedBundleID: String?) -> Bool {
+        switch self {
+        case .sideStore, .liveContainer, .madeira, .altStore: return true
+        case .custom:
+            guard let signedBundleID else { return false }
+            return signedBundleID == "com.SideStore.SideStore"
+                || signedBundleID.hasPrefix("com.SideStore.SideStore.")
+                || MadeiraPairingHandoff.isMadeira(bundleID: signedBundleID)
+        }
+    }
+
     /// Where SideStore lives in the installed app. Nil for a custom IPA, which
     /// only the signed bundle id can identify.
     var sideStoreHome: SideStoreHome? {
