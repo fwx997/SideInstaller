@@ -527,7 +527,7 @@ async fn connect<B: SignIn>(
             Ok(Route::Opened(session)) => return Ok((server, session, Signed::WithoutPassword)),
             Ok(Route::Ready(account)) => account,
             Err(error) => {
-                failure = Some(route_error(&server, error)?);
+                remember_failure(&mut failure, route_error(&server, error)?);
                 continue;
             }
         };
@@ -536,7 +536,9 @@ async fn connect<B: SignIn>(
         match probes::initial(&mut probes, login).await? {
             LoginStep::Opened(session) => return Ok((server, session, Signed::WithPassword)),
             // Already classified while the password callback was still unused.
-            LoginStep::Retry(error) => failure = Some(report_route_failure(&server, error)),
+            LoginStep::Retry(error) => {
+                remember_failure(&mut failure, report_route_failure(&server, error));
+            }
         }
     }
 }
@@ -577,6 +579,13 @@ fn route_error(server: &str, error: String) -> Result<String> {
         return Err(login_error(error));
     }
     Ok(report_route_failure(server, error))
+}
+
+// A later transport failure must not obscure an earlier Apple response.
+fn remember_failure(previous: &mut Option<String>, latest: String) {
+    if !previous.as_deref().is_some_and(initial_refusal) {
+        *previous = Some(latest);
+    }
 }
 
 fn report_route_failure(server: &str, error: String) -> String {

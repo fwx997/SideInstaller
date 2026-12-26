@@ -14,9 +14,10 @@ use tokio::time::{timeout_at, Instant};
 
 use super::{directory, host_of, no_server, ui, Result};
 
-// A slow service in the field needed 14s. This limit runs concurrently for
-// all candidates. A working one never waits for that deadline.
-const PROBE_LIMIT: Duration = Duration::from_secs(16);
+// Each public request gets its own clock, including late directory entries.
+// The first usable provider can still start while other requests are pending.
+const PROBE_LIMIT: Duration = Duration::from_secs(30);
+const TIMED_OUT: &str = "anisette client info: timed out";
 const DEFAULT_GRACE: Duration = Duration::from_millis(250);
 const RETURNING_GRACE: Duration = Duration::from_secs(2);
 
@@ -27,12 +28,16 @@ async fn check(server: &str, community: bool) -> Checked {
         .map_err(|_| "could not create anisette client".to_string())?;
     if community {
         let (client, advertised) = directory::metadata(server).await
-            .ok_or_else(|| "anisette client info: unavailable or incompatible".to_owned())?;
+            .map_err(|reason| format!("anisette client info: {reason}"))?;
         return Ok(provider.with_public_info(client, advertised));
     }
     let info = provider.get_client_info().await.map_err(|e| {
         let text = crate::error_text::report_text(&e);
-        format!("anisette client info: {}", super::failure_kind(&text))
+        let reason = super::failure_kind(&text);
+        if reason == "timeout" {
+            return TIMED_OUT.to_owned();
+        }
+        format!("anisette client info: {reason}")
     })?;
     if info.client_info.trim().is_empty() || info.user_agent.trim().is_empty() {
         return Err("anisette client info: empty response".into());
@@ -87,14 +92,33 @@ where
 
 enum Update {
     Directory(Vec<String>),
-    Checked(usize, Box<Checked>),
+    Checked(usize, Box<Checked>, bool),
+}
+
+async fn check_once(server: &str, community: bool, limit: Duration) -> Checked {
+    timeout_at(Instant::now() + limit, check(server, community))
+        .await
+        .unwrap_or_else(|_| Err(TIMED_OUT.to_owned()))
+}
+
+// Retry only the public metadata GET. A provider is queued at most once.
+// The same validation and network restrictions apply to both requests.
+pub(super) async fn probe(server: &str, community: bool, limit: Duration) -> (Checked, bool) {
+    let first = check_once(server, community, limit).await;
+    if !matches!(&first, Err(message) if message == TIMED_OUT) {
+        return (first, false);
+    }
+    tracing::info!("Anisette: {} metadata timed out, retrying once", host_of(server));
+    (check_once(server, community, limit).await, true)
 }
 
 pub(super) struct Probes {
     servers: Vec<String>,
     pending: JoinSet<Update>,
     ready: Vec<(usize, RemoteV3AnisetteProvider)>,
-    deadline: Instant,
+    retried: usize,
+    recovered: usize,
+    timed_out: usize,
     last_error: String,
     grace: Option<Duration>,
     waiting_for_first: bool,
@@ -102,12 +126,13 @@ pub(super) struct Probes {
 
 impl Probes {
     pub(super) fn start(servers: Vec<String>, prefer_first: bool, source: Option<&str>) -> Self {
-        let deadline = Instant::now() + PROBE_LIMIT;
         let mut probes = Self {
             servers: Vec::new(),
             pending: JoinSet::new(),
             ready: Vec::new(),
-            deadline,
+            retried: 0,
+            recovered: 0,
+            timed_out: 0,
             last_error: String::new(),
             grace: Some(if prefer_first { RETURNING_GRACE } else { DEFAULT_GRACE }),
             waiting_for_first: true,
@@ -119,8 +144,7 @@ impl Probes {
         if let Some(source) = source {
             let url = source.to_owned();
             probes.pending.spawn(async move {
-                let servers = timeout_at(deadline, directory::fetch(&url)).await.unwrap_or_default();
-                Update::Directory(servers)
+                Update::Directory(directory::fetch(&url).await)
             });
         }
         probes
@@ -133,12 +157,9 @@ impl Probes {
     fn schedule(&mut self, server: String, community: bool) {
         let rank = self.servers.len();
         self.servers.push(server.clone());
-        let deadline = self.deadline;
         self.pending.spawn(async move {
-            let result = timeout_at(deadline, check(&server, community))
-                .await
-                .unwrap_or_else(|_| Err("anisette client info: timed out".into()));
-            Update::Checked(rank, Box::new(result))
+            let (result, retried) = probe(&server, community, PROBE_LIMIT).await;
+            Update::Checked(rank, Box::new(result), retried)
         });
     }
 
@@ -152,15 +173,15 @@ impl Probes {
     fn record(&mut self, update: Update) {
         match update {
             Update::Directory(extra) => self.extend(extra),
-            Update::Checked(rank, result) => self.checked(rank, *result),
+            Update::Checked(rank, result, retried) => self.checked(rank, *result, retried),
         }
     }
 
     fn extend(&mut self, extra: Vec<String>) {
-        // Bound both the number of tasks and the time spent discovering routes.
+        // The directory request has its own limit. Never shorten a newly added probe.
         let limit = self.server_count() + 24;
         for server in extra {
-            if self.server_count() >= limit || Instant::now() >= self.deadline {
+            if self.server_count() >= limit {
                 break;
             }
             if !self.servers.iter().any(|s| s.eq_ignore_ascii_case(&server)) {
@@ -169,7 +190,10 @@ impl Probes {
         }
     }
 
-    fn checked(&mut self, rank: usize, result: Checked) {
+    fn checked(&mut self, rank: usize, result: Checked, retried: bool) {
+        self.retried += usize::from(retried);
+        self.recovered += usize::from(retried && result.is_ok());
+        self.timed_out += usize::from(matches!(&result, Err(reason) if reason == TIMED_OUT));
         if rank == 0 {
             self.waiting_for_first = false;
         }
@@ -200,6 +224,10 @@ impl Probes {
             self.collect_one().await;
         }
         if self.ready.is_empty() {
+            tracing::info!(
+                "Anisette metadata: {} retried, {} recovered, {} still timed out",
+                self.retried, self.recovered, self.timed_out
+            );
             return Err(no_server(self.servers.len(), self.last_error.clone()));
         }
         self.prefer_first().await;

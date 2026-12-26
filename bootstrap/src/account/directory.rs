@@ -99,32 +99,39 @@ async fn client(url: &Url) -> Option<Client> {
     builder.https_only(true).resolve_to_addrs(host, &addresses).build().ok()
 }
 
-async fn read(client: &Client, url: Url, limit: usize) -> Option<Vec<u8>> {
+fn network_error(error: reqwest::Error) -> String {
+    if error.is_timeout() { "timed out" } else { "network error" }.to_owned()
+}
+
+async fn read(client: &Client, url: Url, limit: usize) -> Result<Vec<u8>, String> {
     let mut response = client.get(url).header("Accept", "application/json")
         .header("User-Agent", "SideInstaller")
-        .send().await.ok()?;
-    if !response.status().is_success() || response.content_length().is_some_and(|n| n > limit as u64) {
-        return None;
+        .send().await.map_err(network_error)?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status().as_u16()));
+    }
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err("oversized response".to_owned());
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
+    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
         if chunk.len() > limit - bytes.len() {
-            return None;
+            return Err("oversized response".to_owned());
         }
         bytes.extend_from_slice(&chunk);
     }
-    Some(bytes)
+    Ok(bytes)
 }
 
 async fn load(source: &str) -> Option<Vec<String>> {
     let url = Url::parse(source).ok()?;
     let client = client(&url).await?;
-    let bytes = read(&client, url, LIST_BYTES).await?;
+    let bytes = read(&client, url, LIST_BYTES).await.ok()?;
     parse(&bytes)
 }
 
 pub(super) async fn fetch(source: &str) -> Vec<String> {
-    tokio::time::timeout(Duration::from_secs(10), load(source)).await
+    tokio::time::timeout(Duration::from_secs(30), load(source)).await
         .ok().flatten().unwrap_or_default()
 }
 
@@ -133,17 +140,19 @@ fn valid(value: &str) -> bool {
         && value.bytes().all(|b| (32..=126).contains(&b))
 }
 
-pub(super) async fn metadata(server: &str) -> Option<(Client, AnisetteClientInfo)> {
-    let url = Url::parse(&format!("{}/v3/client_info", origin(server)?)).ok()?;
-    let client = client(&url).await?;
+pub(super) async fn metadata(server: &str) -> Result<(Client, AnisetteClientInfo), String> {
+    let address = origin(server).ok_or("invalid origin")?;
+    let url = Url::parse(&format!("{address}/v3/client_info")).map_err(|_| "invalid URL")?;
+    let client = client(&url).await.ok_or("DNS or address unavailable")?;
     let bytes = read(&client, url, INFO_BYTES).await?;
-    let info: AnisetteClientInfo = serde_json::from_slice(&bytes).ok()?;
-    if !valid(&info.client_info) || !valid(&info.user_agent)
-        || !info.client_info.contains("com.apple.AuthKit/") || android_adi(&info)
-    {
-        return None;
+    let info: AnisetteClientInfo = serde_json::from_slice(&bytes).map_err(|_| "invalid JSON")?;
+    if !valid(&info.client_info) || !valid(&info.user_agent) {
+        return Err("invalid fields".to_owned());
     }
-    Some((client, info))
+    if !info.client_info.contains("com.apple.AuthKit/") || android_adi(&info) {
+        return Err("incompatible client".to_owned());
+    }
+    Ok((client, info))
 }
 
 #[cfg(test)]

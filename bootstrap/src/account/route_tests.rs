@@ -449,6 +449,77 @@ async fn new_directory_route_can_replace_a_disconnected_initial_request() {
     two.await.unwrap();
 }
 
+#[test]
+fn a_late_network_error_keeps_the_apple_result() {
+    let mut failure = None;
+    remember_failure(&mut failure, "HTTP 503".into());
+    remember_failure(&mut failure, MISMATCH.into());
+    remember_failure(&mut failure, "anisette headers: timed out".into());
+    assert_eq!(failure.as_deref(), Some(MISMATCH));
+}
+
+#[tokio::test]
+async fn slow_seventh_route_survives_six_failed_initial_requests() {
+    let mut servers = Vec::new();
+    let mut jobs = Vec::new();
+    let gate = Arc::new(Barrier::new(7));
+    for status in [200, 200, 200, 200, 200, 200, 201] {
+        let (url, listener) = endpoint().await;
+        servers.push(url);
+        jobs.push(tokio::spawn(serve(listener, gate.clone(), status)));
+    }
+    let slow = servers[6].clone();
+    let backend = Backend { offline_inits: 1, mismatches: 5, ..Default::default() };
+    let attempt = connect(servers, Path::new("."), Saved::None, &backend, false, None);
+    let (selected, (), _) = timeout(Duration::from_secs(6), attempt).await.unwrap().unwrap();
+    assert_eq!(selected, slow);
+    assert_eq!(*backend.calls.borrow(), [
+        "new", "offline", "new", "init", "new", "init", "new", "init",
+        "new", "init", "new", "init", "new", "login",
+    ]);
+    for job in jobs {
+        job.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn timeout_rechecks_only_public_metadata_once() {
+    for community in [true, false] {
+        let (url, listener) = endpoint().await;
+        let server = tokio::spawn(async move {
+            let (first, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(first);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("GET /v3/client_info "));
+            // Leave the first request unanswered until the second one completes.
+            serve(listener, Arc::new(Barrier::new(1)), 200).await;
+        });
+        let work = probes::probe(&url, community, Duration::from_millis(800));
+        let (result, retried) = timeout(Duration::from_secs(4), work).await.unwrap();
+        assert!(retried && result.is_ok());
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn two_metadata_timeouts_stop_without_a_third_request() {
+    let (url, listener) = endpoint().await;
+    let work = probes::probe(&url, true, Duration::from_millis(500));
+    let (result, retried) = timeout(Duration::from_secs(3), work).await.unwrap();
+    assert!(retried && matches!(result, Err(s) if s.contains("timed out")));
+    drop(listener);
+}
+
+#[tokio::test]
+async fn an_http_error_does_not_restart_a_public_probe() {
+    let (url, listener) = endpoint().await;
+    let server = tokio::spawn(serve(listener, Arc::new(Barrier::new(1)), 404));
+    let (result, retried) = probes::probe(&url, true, Duration::from_secs(3)).await;
+    assert!(!retried && matches!(result, Err(s) if s.ends_with("HTTP 404")));
+    server.await.unwrap();
+}
+
 // Called by the pairing restart test with an isolated installation directory.
 pub(crate) async fn fail_before_password(home: &Path) {
     let (server, listener) = endpoint().await;
