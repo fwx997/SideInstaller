@@ -4,9 +4,11 @@
 //! one account before prompting. All Apple requests and identity writes stay
 //! sequential, using the same provider throughout that server's attempt.
 
+mod directory;
 mod probes;
+mod server_history;
 #[cfg(test)]
-mod route_tests;
+pub(crate) mod route_tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,7 +37,7 @@ use crate::saved;
 use crate::team::{self, Kind};
 use crate::{ui, web, Args, Command};
 
-/// Preference order among ready servers, also used for the app handoff.
+/// Built-in preferences. Automatic sign-in also loads the SideStore directory.
 pub const SERVERS: &[&str] = &[
     "https://ani.iloader.app",
     "https://new.ani.sidestore.io",
@@ -47,13 +49,19 @@ pub const SERVERS: &[&str] = &[
     "https://win.ani.sidestore.io",
 ];
 
-/// anisette.lillq.me, a pool of servers that checks hourly which clients Apple
-/// lets through and hands out one that passes (SideInstaller's
-/// `ADILibrary.pool`), after the macOS servers since 0.22.1-triple.19. Its anisette identities work on no
-/// other server, and theirs not on it, so it's tried after the servers that
-/// share the last good one's identity: a saved token only works with the
-/// identity it was issued to.
+/// Kept after the Mac servers in case this pool comes back online.
+/// Its identities are separate from those of the other servers.
 const POOL: &str = "https://anisette.lillq.me";
+
+// Also probe this SideStore snapshot if the live directory is slow or offline.
+// These are extra routes, not evidence of a successful Apple sign-in.
+const SIDESTORE_FALLBACK: &[&str] = &[
+    "https://ani.sidestore.io",
+    "https://ani.sidestore.app",
+    "https://ani.sidestore.zip",
+    "https://ani.846969.xyz",
+    "https://ani.npeg.us",
+];
 
 /// The name the signing certificate is made for, as Xcode names a Mac's.
 const MACHINE_NAME: &str = "siboot";
@@ -61,7 +69,7 @@ const MACHINE_NAME: &str = "siboot";
 pub struct Session {
     pub sideloader: Sideloader,
     pub apple_id: String,
-    pub storage: std::path::PathBuf,
+    pub storage: PathBuf,
     pub anisette_server: String,
     pub developer: DeveloperSession,
     pub selected_team: DeveloperTeam,
@@ -103,10 +111,12 @@ pub async fn sign_in(args: &Args) -> Result<Session> {
     }
     adopt_folder_typed_as(&storage, &typed, &apple_id);
 
-    let servers = candidates(args.anisette.as_deref(), last_server(&args.home).as_deref());
     let backend = Login { apple_id: &apple_id, storage: &storage };
     let saved = saved_token(&storage, &apple_id, unix_now());
-    let (server, (developer, teams), how) = connect(servers, &storage, saved, &backend).await?;
+    let (servers, prefer_first) = login_servers(&storage, &apple_id, args.anisette.as_deref(), &saved);
+    let source = args.anisette.is_none().then_some(directory::SOURCE);
+    let (server, (developer, teams), how) =
+        connect(servers, &storage, saved, &backend, prefer_first, source).await?;
     signed_in(args, &storage, &apple_id, &server, developer, teams, how).await
 }
 
@@ -129,7 +139,8 @@ async fn signed_in(
     teams: Vec<DeveloperTeam>,
     how: Signed,
 ) -> Result<Session> {
-    remember_server(&args.home, server);
+    let dir = apple_session::account_dir(storage, apple_id);
+    let _ = server_history::remember(&dir, server);
     // Before the team, so a sign-in that went through is kept even if no
     // team is picked.
     let new = remember_account(&args.home, apple_id);
@@ -308,6 +319,7 @@ fn forget_one(home: &Path, storage: &Path, accounts: &[String]) {
     }
     match saved::forget(home, email) {
         Ok(_) => {
+            server_history::forget(&apple_session::account_dir(storage, email));
             if apple_session::forget(storage, email) {
                 ui::ok(&format!("forgot {email} and its saved sign-in"));
             } else {
@@ -392,7 +404,7 @@ enum Saved {
 fn saved_token(storage: &Path, apple_id: &str, now: u64) -> Saved {
     let path = apple_session::account_dir(storage, apple_id).join(SESSION_FILE);
     match SavedToken::read(&path) {
-        Some(token) if token.apple_id != apple_id => Saved::None,
+        Some(token) if apple_session::normalize_id(&token.apple_id) != apple_id => Saved::None,
         Some(token)
             if token
                 .expires_at()
@@ -415,8 +427,8 @@ fn unix_now() -> u64 {
 type Opened = (DeveloperSession, Vec<DeveloperTeam>);
 type Attempt<T> = std::result::Result<T, String>;
 
-/// A provider can fail before any credentials are used. A password attempt
-/// consumes the selected account and is outside the provider retry loop.
+/// A transport error may move to another route only before a password
+/// is requested. The callback also covers noninteractive credentials.
 trait SignIn {
     type Session;
     type Account;
@@ -433,7 +445,44 @@ trait SignIn {
         account: Option<Self::Account>,
     ) -> Attempt<Self::Account>;
 
-    async fn login(&self, account: Self::Account, expired: bool) -> Result<Self::Session>;
+    async fn login(
+        &self, account: Self::Account, expired: bool, server: &str, started: PromptStarted,
+    ) -> Result<Self::Session>;
+}
+
+type PromptStarted = Box<dyn FnOnce() + Send>;
+
+enum LoginStep<T> {
+    Opened(T),
+    Retry(String),
+}
+
+fn login_step<T>(result: Result<T>, prompted: bool) -> Result<LoginStep<T>> {
+    match result {
+        Ok(session) => Ok(LoginStep::Opened(session)),
+        Err(err) if !prompted && !err.by_user && retryable_init(&err.raw) => Ok(LoginStep::Retry(err.raw)),
+        Err(err) => Err(err),
+    }
+}
+
+// Only failures to reach a service, never an authentication response.
+fn retryable_init(raw: &str) -> bool {
+    if stops_sign_in(raw).is_some() || apple_session::is_account_refusal(raw) {
+        return false;
+    }
+    let text = raw.to_ascii_lowercase();
+    if text.contains("grandslam error") || text.contains("developer error")
+        || text.contains("failed to parse") || text.contains("2fa")
+        || text.split(|c: char| !c.is_ascii_digit() && c != '-')
+            .any(|v| v.starts_with('-') && v.len() >= 5 && v[1..].bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let stage = text.contains("failed to send initial login request")
+        || text.contains("failed to get anisette data for login")
+        || text.contains("anisette resync failed");
+    stage && matches!(failure_kind(raw).as_str(),
+        "timeout" | "network" | "HTTP 408" | "HTTP 500" | "HTTP 502" | "HTTP 503" | "HTTP 504")
 }
 
 enum Reuse<S, A> {
@@ -446,27 +495,35 @@ async fn connect<B: SignIn>(
     storage: &Path,
     mut saved: Saved,
     backend: &B,
+    prefer_first: bool,
+    source: Option<&str>,
 ) -> Result<(String, B::Session, Signed)> {
-    let count = servers.len();
-    let mut probes = probes::Probes::start(servers);
+    let mut probes = probes::Probes::start(servers, prefer_first, source);
     let mut failure = None;
-    let (server, account) = loop {
+    loop {
         let (server, generator) = match probes.next(storage).await {
             Ok(next) => next,
-            Err(error) => return Err(failure.unwrap_or(error)),
+            Err(error) => {
+                return Err(failure.map(|raw| no_server(probes.server_count(), raw)).unwrap_or(error));
+            }
         };
         ui::status(&format!("signing in through {}", host_of(&server)));
-        let result = prepare_route(backend, &mut saved, generator).await;
-        match result {
+        let prepare = prepare_route(backend, &mut saved, generator);
+        let account = match probes::during(&mut probes, prepare).await {
             Ok(Route::Opened(session)) => return Ok((server, session, Signed::WithoutPassword)),
-            Ok(Route::Ready(account)) => break (server, account),
-            Err(error) => failure = Some(route_error(count, &server, error)?),
+            Ok(Route::Ready(account)) => account,
+            Err(error) => {
+                failure = Some(route_error(&server, error)?);
+                continue;
+            }
+        };
+        let expired = matches!(saved, Saved::RunOut);
+        let login = |started| backend.login(account, expired, &server, started);
+        match probes::initial(&mut probes, login).await? {
+            LoginStep::Opened(session) => return Ok((server, session, Signed::WithPassword)),
+            LoginStep::Retry(error) => failure = Some(route_error(&server, error)?),
         }
-    };
-    // Cancels any slow public probes before prompting or entering 2FA.
-    drop(probes);
-    let session = backend.login(account, matches!(saved, Saved::RunOut)).await?;
-    Ok((server, session, Signed::WithPassword))
+    }
 }
 
 enum Route<S, A> {
@@ -497,14 +554,15 @@ async fn prepare_route<B: SignIn>(
     backend.prepare(generator, account).await.map(Route::Ready)
 }
 
-fn route_error(count: usize, server: &str, error: String) -> Result<Fail> {
-    if !error.to_ascii_lowercase().contains("anisette")
-        && (stops_sign_in(&error).is_some() || apple_session::is_account_refusal(&error))
+fn route_error(server: &str, error: String) -> Result<String> {
+    if initial_refusal(&error)
+        || (!error.to_ascii_lowercase().contains("anisette")
+            && (stops_sign_in(&error).is_some() || apple_session::is_account_refusal(&error)))
     {
         return Err(login_error(error));
     }
     ui::warn(&format!("{} didn't work: {}", host_of(server), failure_kind(&error)));
-    Ok(no_server(count, error))
+    Ok(error)
 }
 
 struct Login<'a> {
@@ -560,11 +618,32 @@ impl SignIn for Login<'_> {
         Ok(account)
     }
 
-    async fn login(&self, account: AppleAccount, expired: bool) -> Result<Opened> {
-        let password = login_password(expired)?;
-        apple_session::login_prepared(
-            account, self.apple_id, &password, Some(self.storage), two_factor, "Apple ID", unix_now(),
-        ).await.map_err(login_error)
+    async fn login(
+        &self, account: AppleAccount, expired: bool, server: &str, started: PromptStarted,
+    ) -> Result<Opened> {
+        let mut prompt_failure = None;
+        let prompt = || {
+            started();
+            match login_password(expired) {
+                Ok(password) => Some(password),
+                Err(error) => {
+                    prompt_failure = Some(error);
+                    None
+                }
+            }
+        };
+        let on_saved = || {
+            let dir = apple_session::account_dir(self.storage, self.apple_id);
+            let _ = server_history::remember(&dir, server);
+        };
+        let result = apple_session::login_prepared(
+            account, self.apple_id, prompt, Some(self.storage), two_factor, "Apple ID", on_saved,
+        ).await;
+        // Keep the original cancellation or terminal error, including by_user.
+        if let Some(error) = prompt_failure {
+            return Err(error);
+        }
+        result.map_err(login_error)
     }
 }
 
@@ -652,7 +731,8 @@ fn failure_kind(error: &str) -> String {
         return format!("Apple {code}");
     }
     for (needle, kind) in [
-        ("timed out", "timeout"), ("error sending request", "network"),
+        ("timed out", "timeout"), ("timeout", "timeout"), ("error sending request", "network"),
+        ("connection reset", "network"), ("connection refused", "network"),
         ("android adi", "Android ADI"), ("anisette", "Anisette"),
         ("url bag", "URL bag"), ("initial login", "Apple init"),
         ("2fa", "2FA"), ("list teams", "developer teams"),
@@ -750,7 +830,7 @@ fn candidates(pick: Option<&str>, last: Option<&str>) -> Vec<String> {
     order.extend(SERVERS.iter().map(|s| s.to_string()));
     let mut out: Vec<String> = Vec::new();
     for s in order {
-        if !out.contains(&s) {
+        if !out.iter().any(|url| url.eq_ignore_ascii_case(&s)) {
             out.push(s);
         }
     }
@@ -760,19 +840,32 @@ fn candidates(pick: Option<&str>, last: Option<&str>) -> Vec<String> {
 /// The one server in `SERVERS` on Apple's Windows library.
 const WINDOWS_SERVER: &str = "https://win.ani.sidestore.io";
 
-fn last_server_path(home: &Path) -> PathBuf {
-    home.join("anisette-server")
+// A global server from older versions has no owner. Never assign it based
+// on list order, which can change when an account is forgotten. A returning
+// account without its own record gives the default the longer grace period.
+fn login_servers(
+    storage: &Path,
+    apple_id: &str,
+    explicit: Option<&str>,
+    saved: &Saved,
+) -> (Vec<String>, bool) {
+    if explicit.is_some() {
+        return (candidates(explicit, None), false);
+    }
+    let dir = apple_session::account_dir(storage, apple_id);
+    let previous = server_history::read(&dir);
+    let prefer_first = previous.is_some() || !matches!(saved, Saved::None);
+    let mut servers = candidates(None, previous.as_deref());
+    for entry in SIDESTORE_FALLBACK {
+        if !servers.iter().any(|s| s.eq_ignore_ascii_case(entry)) {
+            servers.push((*entry).to_owned());
+        }
+    }
+    (servers, prefer_first)
 }
 
-fn last_server(home: &Path) -> Option<String> {
-    std::fs::read_to_string(last_server_path(home))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn remember_server(home: &Path, server: &str) {
-    let _ = std::fs::write(last_server_path(home), server);
+fn initial_refusal(error: &str) -> bool {
+    error.split(|c: char| !c.is_ascii_digit() && c != '-').any(|s| s == "-29004")
 }
 
 /// The user said no to every way of getting the code: not a problem to log.
@@ -782,6 +875,9 @@ const CANCELLED: &str = "Sign-in cancelled.";
 /// same answer, and retrying risks Apple locking it.
 fn stops_sign_in(error: &str) -> Option<&'static str> {
     // Codes from SideInstaller's `Engine.credentialErrorCodes`.
+    if initial_refusal(error) {
+        return Some("Apple declined sign-in before checking the password (-29004).");
+    }
     if error.contains("-20970") {
         return Some("Apple declined sign-in before checking the password (-20970).");
     }
@@ -1199,6 +1295,10 @@ mod tests {
         // One naming another account, or one that can't be read: none.
         save_token(&storage, id, 0, 0, NOW);
         let dir = apple_session::account_dir(&storage, id);
+        let original = std::fs::read_to_string(dir.join(SESSION_FILE)).unwrap();
+        std::fs::write(dir.join(SESSION_FILE), original.replace(id, &id.to_uppercase())).unwrap();
+        assert!(matches!(saved_token(&storage, id, NOW), Saved::Usable(_)));
+        std::fs::write(dir.join(SESSION_FILE), original).unwrap();
         let other = std::fs::read_to_string(dir.join(SESSION_FILE))
             .unwrap()
             .replace(id, "someone.else@example.com");

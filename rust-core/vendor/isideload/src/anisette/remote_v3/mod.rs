@@ -318,6 +318,15 @@ impl RemoteV3AnisetteProvider {
         self
     }
 
+    /// Reuse a bounded, validated directory probe and its HTTP client.
+    #[cfg(feature = "siboot-client")]
+    pub fn with_public_info(mut self, client: reqwest::Client, advertised: AnisetteClientInfo) -> Self {
+        self.client = client;
+        self.android_adi = Mutex::new(Some(android_adi(&advertised)));
+        self.client_info = Mutex::new(Some(client_info_to_use(&advertised)));
+        self
+    }
+
     pub fn set_storage(mut self, storage: Box<dyn SideloadingStorage>) -> RemoteV3AnisetteProvider {
         self.storage = storage;
         self

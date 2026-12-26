@@ -87,46 +87,18 @@ pub enum Source {
 /// answered, which the later steps dial.
 pub async fn ensure(args: &Args, path: &Path, device: &mut Device) -> Result<(Source, SocketAddr)> {
     let answered = device.answered();
-    ensure_with_verification(args, path, device, answered, async {
-        tunnel::verify(answered.unwrap_or(args.device), path).await
-    })
-    .await
-}
-
-async fn ensure_with_verification(
-    args: &Args,
-    path: &Path,
-    device: &mut Device,
-    answered: Option<SocketAddr>,
-    verify: impl Future<Output = Result<()>>,
-) -> Result<(Source, SocketAddr)> {
-    let mut saved_refused = None;
-    if path.exists() {
-        saved_refused = match answered {
-            Some(at) => {
-                if let Some(f) = verify_saved(verify).await? {
-                    Some(f)
-                } else {
-                    return Ok((Source::Saved, at));
-                }
-            }
-            None => Some(Fail::new(
-                "",
-                format!("nothing answered as the pairing service: {}", device.missed()),
-            )),
-        };
-    }
-
+    let saved = saved_plan(path, device, answered, |at| tunnel::verify(at, path), pairing_choice).await?;
+    let reason = match saved {
+        PairingPlan::Accepted(at) => return Ok((Source::Saved, at)),
+        PairingPlan::First => format!("no {}", path.display()),
+        PairingPlan::Replace(f) => f.raw,
+    };
     let bridge = Bridge::from_env();
     ui::activity("checking that Open Minis can pair this iPhone");
     let notify = match can_pair_here(&bridge).await {
         Ok(notify) => notify,
         Err(why) => {
-            let raw = match saved_refused {
-                Some(f) => format!("the saved pairing file was refused: {}", f.raw),
-                None => format!("no {}", path.display()),
-            };
-            return Err(Fail::new(format!("{why} {UPDATE_MINIS}"), raw));
+            return Err(Fail::new(format!("{why} {UPDATE_MINIS}"), reason));
         }
     };
     ui::ok("Open Minis can pair this iPhone");
@@ -146,6 +118,104 @@ async fn ensure_with_verification(
     Ok((Source::Minis, at))
 }
 
+#[derive(Debug)]
+enum PairingPlan {
+    First,
+    Accepted(SocketAddr),
+    Replace(Fail),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairingChoice {
+    Retry,
+    Replace,
+    Stop,
+    Unattended,
+}
+
+fn pairing_choice(failure: &Fail) -> PairingChoice {
+    if !ui::interactive() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return PairingChoice::Unattended;
+    }
+    let title = if failure.keep_pairing { "未连接到已配对设备" } else { "Unable to verify the saved pairing" };
+    let mut options = vec!["重新连接".to_string(), "重新配对".to_string()];
+    if crate::web::page().is_none() {
+        options.push("停止".to_string());
+    }
+    match ui::choose(title, &options) {
+        Some(0) => PairingChoice::Retry,
+        Some(1) => PairingChoice::Replace,
+        _ => PairingChoice::Stop,
+    }
+}
+
+// An absent listener is not a negative pair-verify. Only a deliberate
+// replacement may start another pairing while a record exists.
+async fn saved_plan<F: Future<Output = Result<()>>>(
+    path: &Path,
+    device: &mut Device,
+    answered: Option<SocketAddr>,
+    verify: impl Fn(SocketAddr) -> F,
+    choose: impl Fn(&Fail) -> PairingChoice,
+) -> Result<PairingPlan> {
+    let present = path.try_exists().map_err(|e| Fail {
+        keep_pairing: true, ..Fail::new("Unable to verify the saved pairing", e.to_string())
+    })?;
+    if !present {
+        return Ok(PairingPlan::First);
+    }
+    let mut at = answered;
+    let mut recovered = false;
+    if at.is_none() {
+        at = device.wait_for_saved().await;
+        recovered = true;
+    }
+    loop {
+        let failure = match check_saved_at(at, device, &verify).await {
+            Ok(accepted) => return Ok(PairingPlan::Accepted(accepted)),
+            Err(f) if f.by_user || f.needs_recent_unlock => return Err(f),
+            Err(f) if f.keep_pairing && !recovered => {
+                at = device.wait_for_saved().await;
+                recovered = true;
+                continue;
+            }
+            Err(f) => f,
+        };
+        match choose(&failure) {
+            PairingChoice::Retry => {
+                at = retry_saved(device).await?;
+                recovered = false;
+            }
+            PairingChoice::Replace => return Ok(PairingPlan::Replace(failure)),
+            PairingChoice::Stop => return Err(Fail::by_user("Stopped before pairing.")),
+            PairingChoice::Unattended => return Err(Fail { keep_pairing: true, ..failure }),
+        }
+    }
+}
+
+async fn retry_saved(device: &mut Device) -> Result<Option<SocketAddr>> {
+    match device.reconnect_saved().await {
+        Err(f) if !f.by_user && !f.needs_recent_unlock && !f.known => {
+            ui::detail(&f.raw);
+            Ok(None)
+        }
+        result => result,
+    }
+}
+
+async fn check_saved_at<F: Future<Output = Result<()>>>(
+    at: Option<SocketAddr>, device: &Device, verify: &impl Fn(SocketAddr) -> F,
+) -> Result<SocketAddr> {
+    let at = at.ok_or_else(|| Fail {
+        keep_pairing: true,
+        ..Fail::new(crate::preflight::SERVICE_UNAVAILABLE, device.missed())
+    })?;
+    match verify_saved(verify(at)).await? {
+        None => Ok(at),
+        Some(f) => Err(f),
+    }
+}
+
 async fn verify_saved(verify: impl Future<Output = Result<()>>) -> Result<Option<Fail>> {
     ui::activity("trying the pairing file saved on an earlier run");
     match verify.await {
@@ -155,7 +225,6 @@ async fn verify_saved(verify: impl Future<Output = Result<()>>) -> Result<Option
         }
         Err(f) if f.needs_recent_unlock || f.keep_pairing || f.by_user => Err(f),
         Err(f) => {
-            ui::note("This iPhone doesn't accept the saved pairing file, so siboot pairs again.");
             ui::detail(&f.raw);
             Ok(Some(f))
         }
@@ -166,7 +235,9 @@ async fn verify_saved(verify: impl Future<Output = Result<()>>) -> Result<Option
 /// may have only started it now, on whichever port it was handed. `paired`
 /// opens the advice when it isn't anywhere.
 async fn find_once_paired(device: &mut Device, paired: &str) -> Result<SocketAddr> {
-    if let Some(at) = device.look_for_recovery(true).await? {
+    // Publishing a new pairing can move the listener. Recheck even if the
+    // previous pairing answered on a different port before going to Settings.
+    if let Some(at) = device.reconnect_saved().await? {
         return Ok(at);
     }
     if let Some(at) = device.recover_mobile_data(true).await? {
@@ -512,8 +583,8 @@ pub async fn run_host(
 
     save(out_path, &pairing_file.to_bytes())?;
     ui::detail(&format!("pairing file written to {}", out_path.display()));
-    if let Err(e) = std::fs::write(alt_irk_path(home), hex::encode(host_info.alt_irk)) {
-        ui::detail(&format!("couldn't keep the host altIRK: {e}"));
+    if let Err(e) = save(&alt_irk_path(home), hex::encode(host_info.alt_irk).as_bytes()) {
+        ui::detail(&format!("couldn't keep the host altIRK: {}", e.raw));
     }
 
     // Withdrawn now rather than at the end of the run: the entry must not
@@ -789,19 +860,36 @@ fn parse_alt_irk(text: &str) -> Option<[u8; 16]> {
     bytes.try_into().ok()
 }
 
-/// Write the pairing file, readable by this user only: it holds the private key.
+/// Save immediately after pair-setup, before waiting for the UI or Apple.
+/// Never truncate an existing pairing on an interrupted or failed write.
 fn save(path: &Path, file: &[u8]) -> Result<()> {
-    let failed = |e: std::io::Error| Fail::new(format!("Couldn't save the pairing file at {}.", path.display()), e.to_string());
-    if let Some(dir) = path.parent() {
+    let failed = |e: std::io::Error| Fail::new(
+        format!("Couldn't save the pairing file at {}.", path.display()), e.to_string(),
+    );
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(failed)?;
     }
-    std::fs::write(path, file).map_err(failed)?;
+    let temp = path.with_file_name(format!(".siboot-pair-{}.tmp", uuid::Uuid::new_v4()));
+    write_private(path, &temp, file).map_err(failed)
+}
+
+fn write_private(path: &Path, temp: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(failed)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    Ok(())
+    let mut file = options.open(temp)?;
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = written.and_then(|_| std::fs::rename(temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -842,9 +930,9 @@ pub(crate) mod tests {
             panic!("expected run arguments");
         };
         let mut device = Device::new(args.device);
-        let result = ensure_with_verification(
-            &args, &path, &mut device, Some(args.device),
-            async { Err(Fail::recent_unlock()) },
+        let result = saved_plan(
+            &path, &mut device, Some(args.device),
+            |_| async { Err(Fail::recent_unlock()) }, |_| panic!("unlock is not a rejection"),
         ).await;
         assert!(matches!(result, Err(ref failure) if failure.needs_recent_unlock));
         assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -862,12 +950,143 @@ pub(crate) mod tests {
             panic!("expected run arguments");
         };
         let mut device = Device::new(args.device);
-        let (source, at) = ensure_with_verification(&args, &path, &mut device, Some(args.device), async { Ok(()) }).await.unwrap();
-        assert!(matches!(source, Source::Saved));
-        assert_eq!(at, args.device);
+        let plan = saved_plan(&path, &mut device, Some(args.device), |_| async { Ok(()) },
+            |_| panic!("a verified pairing needs no prompt")).await.unwrap();
+        assert!(matches!(plan, PairingPlan::Accepted(at) if at == args.device));
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_record_still_allows_first_pairing() {
+        let home = temp_home("first-setup");
+        let path = home.join("rp_pairing_file.plist");
+        let mut device = Device::isolated("127.0.0.1:1".parse().unwrap());
+        let plan = saved_plan(&path, &mut device, None, |_| async { panic!("no record") },
+            |_| panic!("no recovery prompt")).await.unwrap();
+        assert!(matches!(plan, PairingPlan::First));
+        assert!(!path.exists());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restart_after_failed_sign_in_waits_for_the_saved_pairing() {
+        let home = temp_home("retry-after-sign-in");
+        let path = home.join("rp_pairing_file.plist");
+        save(&path, b"saved before Apple sign-in").unwrap();
+        crate::account::route_tests::fail_before_password(&home).await;
+        assert_eq!(std::fs::read(&path).unwrap(), b"saved before Apple sign-in");
+        let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = service.local_addr().unwrap();
+        let mut device = Device::isolated(at);
+        let worker = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(55)).await;
+            crate::preflight::tests::serve_pairing(service);
+        });
+        let plan = saved_plan(&path, &mut device, None, |found| async move {
+            assert_eq!(found, at);
+            Ok(())
+        }, |_| panic!("must not ask for another code")).await.unwrap();
+        worker.await.unwrap();
+        assert!(matches!(plan, PairingPlan::Accepted(found) if found == at));
+        assert_eq!(device.answered(), Some(at));
+        assert_eq!(std::fs::read(&path).unwrap(), b"saved before Apple sign-in");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn missed_listener_never_replaces_a_saved_record_without_a_choice() {
+        let home = temp_home("saved-missing");
+        let path = home.join("rp_pairing_file.plist");
+        save(&path, b"original").unwrap();
+        let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = held.local_addr().unwrap();
+        for action in [PairingChoice::Stop, PairingChoice::Unattended, PairingChoice::Replace] {
+            let mut device = crate::preflight::tests::incomplete_device(addr, addr.port());
+            let result = saved_plan(&path, &mut device, None, |_| async { panic!("no service") },
+                |f| { assert!(f.keep_pairing); action }).await;
+            match action {
+                PairingChoice::Stop => assert!(result.unwrap_err().by_user),
+                PairingChoice::Unattended => assert!(result.unwrap_err().keep_pairing),
+                PairingChoice::Replace => assert!(matches!(result, Ok(PairingPlan::Replace(_)))),
+                PairingChoice::Retry => unreachable!(),
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_verify_rechecks_the_original_file_only_once() {
+        let home = temp_home("saved-reset");
+        let path = home.join("rp_pairing_file.plist");
+        save(&path, b"original").unwrap();
+        let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = service.local_addr().unwrap();
+        crate::preflight::tests::serve_pairing(service);
+        let mut device = Device::isolated(at);
+        let calls = std::cell::Cell::new(0);
+        let verify = |_| {
+            calls.set(calls.get() + 1);
+            let first = calls.get() == 1;
+            async move {
+                if first {
+                    return Err(Fail { keep_pairing: true, ..Fail::new("reset", "reset") });
+                }
+                Ok(())
+            }
+        };
+        let plan = saved_plan(&path, &mut device, Some(at), verify,
+            |_| panic!("should have reconnected")).await.unwrap();
+        assert!(matches!(plan, PairingPlan::Accepted(found) if found == at));
+        assert_eq!(calls.get(), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn explicit_reconnect_verifies_the_new_address_before_acceptance() {
+        let home = temp_home("saved-moved");
+        let path = home.join("rp_pairing_file.plist");
+        save(&path, b"original").unwrap();
+        let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = service.local_addr().unwrap();
+        crate::preflight::tests::serve_pairing(service);
+        let mut device = Device::isolated(at);
+        let old = SocketAddr::new(at.ip(), 1);
+        let choices = std::cell::Cell::new(0);
+        let plan = saved_plan(&path, &mut device, Some(old), |addr| async move {
+            if addr == old { return Err(Fail::new("rejected", "verify")); }
+            assert_eq!(addr, at);
+            Ok(())
+        }, |_| {
+            assert_eq!(choices.replace(1), 0);
+            PairingChoice::Retry
+        }).await.unwrap();
+        assert!(matches!(plan, PairingPlan::Accepted(found) if found == at));
+        assert_eq!(choices.get(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn failed_pairing_write_and_stale_temp_preserve_existing_records() {
+        let home = temp_home("atomic-record");
+        let path = home.join("rp_pairing_file.plist");
+        let tmp = home.join("occupied.tmp");
+        save(&path, b"first").unwrap();
+        save(&tmp, b"unrelated").unwrap();
+        assert!(write_private(&path, &tmp, b"interrupted").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"unrelated");
+        let temp = home.join("ours.tmp");
+        assert!(write_private(&home, &temp, b"fail on rename").is_err());
+        assert!(!temp.exists());
+        save(&path, b"replacement").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 2);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     // ------------------------------------------------------------ pairing here

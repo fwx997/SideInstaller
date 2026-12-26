@@ -256,13 +256,29 @@ impl AppleAccount {
         C: Fn(TwoFactorCallbackParams) -> Fut + Send + Sync,
         Fut: Future<Output = Result<TwoFactorCallbackResponse, Report>> + Send,
     {
+        self.login_with_prompt(|| Some(password), two_factor_callback).await
+    }
+
+    /// Request the password only after a valid initial reply. The same sign-in
+    /// can continue after 2FA without opening a second prompt.
+    pub async fn login_with_prompt<C, Fut, T: AsRef<str>>(
+        &mut self,
+        prompt: impl FnOnce() -> Option<T>,
+        two_factor_callback: C,
+    ) -> Result<(), Report>
+    where
+        C: Fn(TwoFactorCallbackParams) -> Fut + Send + Sync,
+        Fut: Future<Output = Result<TwoFactorCallbackResponse, Report>> + Send,
+    {
+        let password = std::sync::LazyLock::new(prompt);
+        let read_password = || password.as_ref().map(AsRef::as_ref);
         info!("Logging in to Apple ID: {}", censor_email(&self.email));
         if self.debug {
             warn!("Debug mode enabled: this is a security risk!");
         }
 
         self.login_state = self
-            .login_inner(password)
+            .login_inner(read_password)
             .await
             .context("Failed to log in to Apple ID")?;
 
@@ -381,7 +397,7 @@ impl AppleAccount {
                 LoginState::NeedsLogin => {
                     debug!("Logging in again...");
                     self.login_state = self
-                        .login_inner(password)
+                        .login_inner(read_password)
                         .await
                         .context("Failed to login again")?;
                 }
@@ -907,7 +923,10 @@ impl AppleAccount {
         Ok(headers)
     }
 
-    async fn login_inner(&mut self, password: &str) -> Result<LoginState, Report> {
+    async fn login_inner<'a>(
+        &mut self,
+        read_password: impl FnOnce() -> Option<&'a str>,
+    ) -> Result<LoginState, Report> {
         let anisette_data = self
             .anisette_generator
             .get_anisette_data(self.grandslam_client.clone())
@@ -1002,6 +1021,7 @@ impl AppleAccount {
             bail!("Unsupported SRP protocol selected: {}", selected_protocol);
         }
 
+        let password = read_password().ok_or_else(|| report!("No password given."))?;
         let hashed_password = Sha256::digest(password.as_bytes());
 
         let password_hash = if selected_protocol == "s2k_fo" {
@@ -1079,7 +1099,9 @@ impl AppleAccount {
     /// for an anisette resync with hsc 434, or `None`.
     fn resync_sim(response: &Dictionary) -> Option<String> {
         let status = response.get("Status")?.as_dictionary()?;
-        if status.get("hsc").and_then(|v| v.as_signed_integer()) != Some(434) {
+        if status.get("ec").and_then(|v| v.as_signed_integer()) == Some(-29004)
+            || status.get("hsc").and_then(|v| v.as_signed_integer()) != Some(434)
+        {
             return None;
         }
         match status.get("X-Apple-I-MD-DATA")? {
@@ -1542,6 +1564,19 @@ mod state_after_proof_tests {
         let mut response = Dictionary::new();
         response.insert("Status".into(), status.into());
         response
+    }
+
+    #[test]
+    fn refused_initial_request_never_resyncs_or_accepts_a_challenge() {
+        use crate::auth::grandslam::GrandSlamErrorChecker;
+        for hsc in [433, 434] {
+            let mut denied = status(hsc, None);
+            denied.insert("ec".into(), (-29004).into());
+            denied.insert("X-Apple-I-MD-DATA".into(), "c2ltLWRhdGE=".into());
+            let reply = response(denied);
+            assert!(AppleAccount::resync_sim(&reply).is_none());
+            assert!(reply.check_grandslam_error().is_err());
+        }
     }
 
     #[test]

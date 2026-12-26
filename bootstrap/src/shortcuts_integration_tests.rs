@@ -101,7 +101,7 @@ async fn round_trip(mode: &str) {
         if mode == "wifi-pairing-handshake" {
             crate::pairing::tests::pair_after_missing_service(home).await;
         }
-        // Once pairing starts the listener, the ordinary path can discover it.
+        // A delayed listener can return without replacing the saved record.
         let service = tokio::net::TcpListener::bind(if mode == "wifi-moved-service" {
             "127.0.0.1:0".parse().unwrap()
         } else { addr }).await.unwrap();
@@ -110,7 +110,7 @@ async fn round_trip(mode: &str) {
             device = crate::preflight::tests::paced_device(addr, port, found.port());
         }
         crate::preflight::tests::serve_pairing(service);
-        assert_eq!(device.look_for_recovery(true).await.unwrap(), Some(found));
+        assert_eq!(device.reconnect_saved().await.unwrap(), Some(found));
         assert_eq!(device.recover_mobile_data(true).await.unwrap(), Some(found));
         device.prepare_pairing(crate::Command::All, true, None).await.unwrap();
         assert_eq!(device.answered(), Some(found));
@@ -173,6 +173,7 @@ async fn round_trip(mode: &str) {
         let failure = prepared.unwrap_err();
         assert!(failure.keep_pairing);
         assert_eq!(failure.advice, crate::preflight::SERVICE_UNAVAILABLE);
+        crate::preflight::continue_after_discovery(Err(failure), crate::Command::All, true, ui::interactive()).unwrap();
         assert_eq!(device.answered(), None);
     } else {
         prepared.unwrap();

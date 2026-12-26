@@ -533,7 +533,7 @@ async fn pipeline(args: &Args) -> Result<()> {
         }
         if args.command != Command::Check {
             ui::note(if pairing_path.exists() {
-                preflight::NOT_ANY_MORE
+                preflight::RETRY_SAVED
             } else {
                 preflight::NOT_YET
             });
@@ -551,14 +551,7 @@ async fn pipeline(args: &Args) -> Result<()> {
         if answers {
             ui::finish("Ready", &["Run siboot to install SideInstaller."]);
         } else if pairing_path.exists() {
-            ui::finish(
-                "LocalDevVPN works",
-                &[
-                    "Nothing on this iPhone answers as its pairing service, though siboot paired \
-                     it before, so it may have forgotten that pairing.",
-                    "Run siboot: it pairs this iPhone again, then looks again.",
-                ],
-            );
+            ui::finish("Check", &[preflight::SERVICE_UNAVAILABLE]);
         } else {
             ui::finish(
                 "LocalDevVPN works",
@@ -574,7 +567,8 @@ async fn pipeline(args: &Args) -> Result<()> {
     // Got in step 1, before LocalDevVPN had to be the VPN that's on.
     let ipa = checked.ipa.take();
 
-    ui::step(2, "Pairing this iPhone with siboot");
+    let pairing_step = if pairing_path.exists() { "验证本机配对" } else { "Pairing this iPhone with siboot" };
+    ui::step(2, pairing_step);
     let (source, device) = pairing::ensure(args, &pairing_path, &mut checked.device)
         .await
         .map_err(note)?;

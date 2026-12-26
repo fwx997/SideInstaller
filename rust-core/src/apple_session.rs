@@ -308,7 +308,7 @@ where
 
     prepare_password(&mut account).await?;
     login_prepared(
-        account, apple_id, password, remember.then_some(storage_dir), two_factor, label, now,
+        account, apple_id, || Some(password), remember.then_some(storage_dir), two_factor, label, || {},
     ).await
 }
 
@@ -334,14 +334,14 @@ pub(crate) async fn prepare_password(account: &mut AppleAccount) -> Result<(), S
 
 /// An already prepared provider has no further saved-session lookup. Never
 /// re-enter the provider selection loop from a password or 2FA prompt.
-pub(crate) async fn login_prepared<C, Fut>(
+pub(crate) async fn login_prepared<C, Fut, T: AsRef<str>>(
     mut account: AppleAccount,
     apple_id: &str,
-    password: &str,
+    prompt: impl FnOnce() -> Option<T>,
     storage: Option<&Path>,
     two_factor: C,
     label: &str,
-    now: u64,
+    on_saved: impl FnOnce(),
 ) -> Result<(DeveloperSession, Vec<DeveloperTeam>), String>
 where
     C: Fn(TwoFactorCallbackParams) -> Fut + Send + Sync,
@@ -349,7 +349,7 @@ where
 {
     tracing::info!("{label}: logging in");
     account
-        .login(password, two_factor)
+        .login_with_prompt(prompt, two_factor)
         .await
         .map_err(|e| format!("login failed: {}", report_text(&e)))?;
     tracing::info!("{label}: login OK; opening developer session");
@@ -367,12 +367,16 @@ where
         .to_string();
 
     if let Some(storage_dir) = storage {
+        let now = unix_now();
         let saved = SavedSession::new(apple_id, &adsid, &token, now);
         match store(storage_dir, &saved) {
-            Ok(()) => tracing::info!(
-                "{label}: saved the developer session for later sign-ins{}",
-                saved.describe_lifetime(now)
-            ),
+            Ok(()) => {
+                on_saved();
+                tracing::info!(
+                    "{label}: saved the developer session for later sign-ins{}",
+                    saved.describe_lifetime(now)
+                );
+            }
             Err(e) => tracing::warn!(
                 "{label}: couldn't save the developer session ({e}); the next sign-in logs in again"
             ),

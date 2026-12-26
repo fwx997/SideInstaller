@@ -70,10 +70,8 @@ const SWITCH_STEPS: [&str; 2] = [
 /// hasn't paired this iPhone before.
 pub const NOT_YET: &str = "Nothing on this iPhone answers as its pairing service yet, as on any \
      iPhone that has never been paired. siboot pairs it first, then looks again.";
-/// The same, when siboot has a pairing file from an earlier run.
-pub const NOT_ANY_MORE: &str = "Nothing on this iPhone answers as its pairing service, though \
-     siboot paired it before, so it may have forgotten that pairing. siboot pairs it again, then \
-     looks again.";
+/// A missed listener cannot establish that the pairing was removed.
+pub const RETRY_SAVED: &str = "Reconnecting with the saved pairing";
 
 pub const SERVICE_UNAVAILABLE: &str = "The pairing service is still unavailable after retrying. \
      Check LocalDevVPN and Developer Mode. The pairing file is kept.";
@@ -101,11 +99,15 @@ pub async fn run(args: &Args) -> Result<Checked> {
         _ => f,
     };
     let mut device = Device::with_cache(args.device, &args.home);
-    device.prepare_pairing(
+    let paired = args.pairing_path().exists();
+    let prepared = device.prepare_pairing(
         args.command,
-        args.pairing_path().exists(),
+        paired,
         (in_minis && args.device.ip() == crate::DEFAULT_DEVICE_IP).then_some(&bridge),
-    ).await.map_err(kept)?;
+    ).await;
+    // Even after cellular recovery, an interactive install can retry the
+    // saved pairing in step 2. Never swallow cancellation or a VPN error.
+    continue_after_discovery(prepared, args.command, paired, ui::interactive()).map_err(kept)?;
     if args.command == Command::Check {
         ui::activity("checking that Open Minis can pair this iPhone");
         match crate::pairing::can_pair_here(&crate::bridge::Bridge::from_env()).await {
@@ -121,6 +123,17 @@ pub async fn run(args: &Args) -> Result<Checked> {
         }
     }
     Ok(Checked { online, device, ipa })
+}
+
+pub(crate) fn continue_after_discovery(
+    result: Result<()>, command: Command, paired: bool, interactive: bool,
+) -> Result<()> {
+    match result {
+        Err(f) if command == Command::All && paired && interactive
+            && f.keep_pairing && !f.by_user && !f.needs_recent_unlock
+            && f.advice == SERVICE_UNAVAILABLE => Ok(()),
+        other => other,
+    }
 }
 
 /// A run that reached GitHub and stopped at the iPhone: SideInstaller is kept
@@ -245,8 +258,8 @@ impl Device {
         }
         let Some(failure) = self.missing_service() else { return Ok(()); };
         if command == Command::Check { return Err(failure); }
-        // Ordinary discovery is already complete (or bounded). Pair next;
-        // do not add a second full scan through the cellular recovery entry.
+        // An ordinary path moves to saved verification or first pairing
+        // without entering the cellular recovery flow.
         if network != InternetPath::Cellular { return Ok(()); }
         self.recover_mobile_data(paired).await?;
         // Only an active cellular recovery may stop before pairing. Wi-Fi,
@@ -369,12 +382,18 @@ impl Device {
     async fn find_hint(&mut self) -> Option<Reached> {
         if let Some(found) = self.check_hints().await { return Some(found); }
         if !self.native_discovery { return None; }
-        self.hinted = Bridge::from_env().pairing_ports().await;
-        self.check_hints().await
+        let discovered = Bridge::from_env().pairing_ports().await;
+        let new_ports: Vec<_> = discovered.into_iter().filter(|p| !self.hinted.contains(p)).collect();
+        self.hinted.extend_from_slice(&new_ports);
+        self.check_ports(&new_ports).await
     }
 
     async fn check_hints(&self) -> Option<Reached> {
-        for port in self.hinted.iter().copied().filter(|p| *p != self.asked.port() && *p != LOCKDOWN_PORT) {
+        self.check_ports(&self.hinted).await
+    }
+
+    async fn check_ports(&self, ports: &[u16]) -> Option<Reached> {
+        for port in ports.iter().copied().filter(|p| *p != self.asked.port() && *p != LOCKDOWN_PORT) {
             let addr = SocketAddr::new(self.asked.ip(), port);
             let (_, result) = knock(addr, self.knocks.connect, self.knocks.answer).await;
             if let Knock::Answered(found) = result {
@@ -446,6 +465,10 @@ impl Device {
     /// A small set of protocol-checked hints keeps the guided wait cool.
     /// The full scan runs only once more, after this wait, if still needed.
     async fn quick_probe(&self) -> Option<SocketAddr> {
+        self.quick_answer().await.map(|(at, _)| at)
+    }
+
+    async fn quick_answer(&self) -> Option<(SocketAddr, Found)> {
         let mut ports = vec![self.asked.port()];
         ports.extend(self.hinted.iter().copied());
         if let Some(at) = self.probe_ports(&ports).await { return Some(at); }
@@ -455,13 +478,46 @@ impl Device {
         None
     }
 
-    async fn probe_ports(&self, ports: &[u16]) -> Option<SocketAddr> {
+    async fn probe_ports(&self, ports: &[u16]) -> Option<(SocketAddr, Found)> {
         for port in ports.iter().copied().filter(|port| *port != LOCKDOWN_PORT) {
             let at = SocketAddr::new(self.asked.ip(), port);
             let (_, result) = knock(at, self.knocks.connect, self.knocks.answer).await;
-            if matches!(result, Knock::Answered(_)) { return Some(at); }
+            if let Knock::Answered(found) = result { return Some((at, found)); }
         }
         None
+    }
+
+    fn reset_answer(&mut self) {
+        if let Some(at) = self.at.take() {
+            self.hinted.retain(|port| *port != at.port());
+            if at.port() != self.asked.port() {
+                self.hinted.insert(0, at.port());
+            }
+        }
+    }
+
+    // Only the known endpoint, cached port and native service hints. A
+    // sleeping listener gets a short grace period, not another full search.
+    pub(crate) async fn wait_for_saved(&mut self) -> Option<SocketAddr> {
+        self.reset_answer();
+        let limit = Duration::from_secs(8).min(self.knocks.longest);
+        let answer = timeout(limit, self.wait_for_answer()).await.ok()?;
+        self.remember(answer.0, &answer.1);
+        Some(answer.0)
+    }
+
+    async fn wait_for_answer(&self) -> (SocketAddr, Found) {
+        loop {
+            if let Some(found) = self.quick_answer().await {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+    }
+
+    pub(crate) async fn reconnect_saved(&mut self) -> Result<Option<SocketAddr>> {
+        self.reset_answer();
+        self.look_for_recovery(true).await
     }
 
     async fn recover_guided_with<O, OF>(
@@ -1122,6 +1178,46 @@ pub(super) mod tests {
         // 1.16 without the type declared is still 1.16: step 2 says so.
         std::fs::write(home.join("minis-undeclared"), b"").unwrap();
         assert!(check_minis(&Bridge::in_dir(&stub)).await.is_ok());
+    }
+
+    #[test]
+    fn only_an_interactive_saved_install_can_retry_unavailable_service_in_step_two() {
+        let unavailable = || Err(Fail { keep_pairing: true, ..Fail::new(SERVICE_UNAVAILABLE, "missing") });
+        assert!(continue_after_discovery(unavailable(), Command::All, true, true).is_ok());
+        for command in [Command::Check, Command::Connect, Command::DeveloperMode] {
+            assert!(continue_after_discovery(unavailable(), command, true, true).is_err());
+        }
+        assert!(continue_after_discovery(unavailable(), Command::All, false, true).is_err());
+        assert!(continue_after_discovery(unavailable(), Command::All, true, false).is_err());
+        let cancel = Fail { keep_pairing: true, ..Fail::by_user(SERVICE_UNAVAILABLE) };
+        assert!(continue_after_discovery(Err(cancel), Command::All, true, true).unwrap_err().by_user);
+        let unlock = Fail::recent_unlock();
+        assert!(continue_after_discovery(Err(unlock), Command::All, true, true).unwrap_err().needs_recent_unlock);
+    }
+
+    #[tokio::test]
+    async fn saved_pairing_can_follow_a_moved_service_and_cache_only_a_handshake() {
+        let (socket, port) = listener().await;
+        let addr = local(port);
+        let moved = pairing_service().await;
+        let home = std::env::temp_dir().join(format!("siboot-hint-{}", std::process::id()));
+        let mut device = Device::with(addr, vec![], &QUICK);
+        device.cache = Some(home.clone());
+        device.hinted.push(moved);
+        assert_eq!(device.wait_for_saved().await, Some(local(moved)));
+        assert_eq!(std::fs::read_to_string(&home).unwrap(), local(moved).to_string());
+        std::fs::remove_file(home).unwrap();
+        drop(socket);
+    }
+
+    #[tokio::test]
+    async fn reconnect_does_not_reuse_the_listener_from_before_pairing() {
+        let old = local(1);
+        let at = local(pairing_service().await);
+        let mut device = Device::with(at, vec![], &QUICK);
+        device.at = Some(old);
+        assert_eq!(device.reconnect_saved().await.unwrap(), Some(at));
+        assert_eq!(device.answered(), Some(at));
     }
 
     const QUICK: Knocks = Knocks {
