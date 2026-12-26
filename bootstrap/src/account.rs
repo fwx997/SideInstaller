@@ -427,8 +427,8 @@ fn unix_now() -> u64 {
 type Opened = (DeveloperSession, Vec<DeveloperTeam>);
 type Attempt<T> = std::result::Result<T, String>;
 
-/// A transport error may move to another route only before a password
-/// is requested. The callback also covers noninteractive credentials.
+/// The initial exchange can move to another route only before requesting
+/// a password. The callback also covers noninteractive credentials.
 trait SignIn {
     type Session;
     type Account;
@@ -465,14 +465,21 @@ fn login_step<T>(result: Result<T>, prompted: bool) -> Result<LoginStep<T>> {
     }
 }
 
-// Only failures to reach a service, never an authentication response.
+// This runs only before the password callback. An environment mismatch
+// belongs to the initial provider exchange, never to a proof or a saved token.
 fn retryable_init(raw: &str) -> bool {
-    if stops_sign_in(raw).is_some() || apple_session::is_account_refusal(raw) {
+    let text = raw.to_ascii_lowercase();
+    if account_stop(raw).is_some() || apple_session::is_account_refusal(raw)
+        || text.contains("2fa") || text.contains("http 429")
+    {
         return false;
     }
-    let text = raw.to_ascii_lowercase();
+    if initial_refusal(raw) {
+        return text.split_once("grandslam error during initial login request")
+            .is_some_and(|(_, cause)| cause.contains("auth error -29004:"));
+    }
     if text.contains("grandslam error") || text.contains("developer error")
-        || text.contains("failed to parse") || text.contains("2fa")
+        || text.contains("failed to parse")
         || text.split(|c: char| !c.is_ascii_digit() && c != '-')
             .any(|v| v.starts_with('-') && v.len() >= 5 && v[1..].bytes().all(|b| b.is_ascii_digit()))
     {
@@ -499,15 +506,22 @@ async fn connect<B: SignIn>(
     source: Option<&str>,
 ) -> Result<(String, B::Session, Signed)> {
     let mut probes = probes::Probes::start(servers, prefer_first, source);
-    let mut failure = None;
+    let mut failure: Option<String> = None;
+    let mut attempts = 0;
     loop {
         let (server, generator) = match probes.next(storage).await {
             Ok(next) => next,
             Err(error) => {
-                return Err(failure.map(|raw| no_server(probes.server_count(), raw)).unwrap_or(error));
+                tracing::info!("Anisette: {attempts} attempted, {} candidates, none left", probes.server_count());
+                return Err(match failure {
+                    Some(raw) if initial_refusal(&raw) => login_error(raw),
+                    Some(raw) => no_server(attempts, raw),
+                    None => error,
+                });
             }
         };
-        ui::status(&format!("signing in through {}", host_of(&server)));
+        attempts += 1;
+        ui::status(&format!("signing in through {} (#{attempts})", host_of(&server)));
         let prepare = prepare_route(backend, &mut saved, generator);
         let account = match probes::during(&mut probes, prepare).await {
             Ok(Route::Opened(session)) => return Ok((server, session, Signed::WithoutPassword)),
@@ -521,7 +535,8 @@ async fn connect<B: SignIn>(
         let login = |started| backend.login(account, expired, &server, started);
         match probes::initial(&mut probes, login).await? {
             LoginStep::Opened(session) => return Ok((server, session, Signed::WithPassword)),
-            LoginStep::Retry(error) => failure = Some(route_error(&server, error)?),
+            // Already classified while the password callback was still unused.
+            LoginStep::Retry(error) => failure = Some(report_route_failure(&server, error)),
         }
     }
 }
@@ -561,8 +576,12 @@ fn route_error(server: &str, error: String) -> Result<String> {
     {
         return Err(login_error(error));
     }
+    Ok(report_route_failure(server, error))
+}
+
+fn report_route_failure(server: &str, error: String) -> String {
     ui::warn(&format!("{} didn't work: {}", host_of(server), failure_kind(&error)));
-    Ok(error)
+    error
 }
 
 struct Login<'a> {
@@ -871,13 +890,15 @@ fn initial_refusal(error: &str) -> bool {
 /// The user said no to every way of getting the code: not a problem to log.
 const CANCELLED: &str = "Sign-in cancelled.";
 
-/// Advice when another server can't help: the same account would meet the
-/// same answer, and retrying risks Apple locking it.
+/// Keep the specific advice for the last route, or outside the init stage.
 fn stops_sign_in(error: &str) -> Option<&'static str> {
+    account_stop(error).or_else(|| initial_refusal(error)
+        .then_some("Apple declined sign-in before checking the password (-29004)."))
+}
+
+/// These errors apply to the account, regardless of the selected provider.
+fn account_stop(error: &str) -> Option<&'static str> {
     // Codes from SideInstaller's `Engine.credentialErrorCodes`.
-    if initial_refusal(error) {
-        return Some("Apple declined sign-in before checking the password (-29004).");
-    }
     if error.contains("-20970") {
         return Some("Apple declined sign-in before checking the password (-20970).");
     }

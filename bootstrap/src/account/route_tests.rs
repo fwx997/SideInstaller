@@ -42,13 +42,18 @@ async fn serve(listener: TcpListener, gate: Arc<Barrier>, status: u16) {
     reader.get_mut().write_all(response.as_bytes()).await.unwrap();
 }
 
+// Same stage and error format as the device log, without account data.
+const MISMATCH: &str = "login failed:\n ● Failed to log in to Apple ID\n \
+    ● GrandSlam error during initial login request\n ├ apple_account.rs:995\n \
+    ● Auth error -29004: This action could not be completed due to possible environment mismatch.";
+
 #[derive(Default)]
 struct Backend {
     calls: RefCell<Vec<&'static str>>,
     reuse_ok: bool,
     fail_first: bool,
     decline: bool,
-    denied_init: bool,
+    mismatches: usize,
     offline_inits: usize,
     previous: bool,
 }
@@ -84,13 +89,13 @@ impl SignIn for Backend {
 
     async fn login(&self, id: u8, expired: bool, _: &str, started: PromptStarted) -> Result<()> {
         let mut calls = self.calls.borrow_mut();
-        if self.denied_init {
-            calls.push("init");
-            return Err(login_error("GrandSlam error during initial login request: -29004".into()));
-        }
         if calls.iter().filter(|s| **s == "offline").count() < self.offline_inits {
             calls.push("offline");
             return Err(login_error("Failed to send initial login request: HTTP 503".into()));
+        }
+        if calls.iter().filter(|s| **s == "init").count() < self.mismatches {
+            calls.push("init");
+            return Err(login_error(MISMATCH.into()));
         }
         started();
         assert_eq!(expired, calls.contains(&"saved"));
@@ -130,7 +135,8 @@ async fn run(backend: &Backend, saved: Saved, status: u16) -> Result<Signed> {
     }
     two.await.unwrap();
     let (selected, (), how) = result?;
-    let preferred = matches!(status, 200 | 201) && !backend.fail_first && backend.offline_inits == 0;
+    let preferred = matches!(status, 200 | 201) && !backend.fail_first
+        && backend.offline_inits == 0 && backend.mismatches == 0;
     assert_eq!(selected, if preferred { a } else { b });
     Ok(how)
 }
@@ -157,11 +163,11 @@ async fn unavailable_previous_provider_does_not_hold_up_the_whole_race() {
 }
 
 #[tokio::test]
-async fn initial_refusal_stops_before_a_second_provider_or_password() {
-    let backend = Backend { denied_init: true, ..Default::default() };
+async fn initial_mismatch_advances_without_reusing_an_expired_session() {
+    let backend = Backend { mismatches: 1, ..Default::default() };
     let result = run(&backend, cached(), 200).await;
-    assert!(matches!(result, Err(e) if e.advice.contains("-29004") && !e.by_user));
-    assert_eq!(*backend.calls.borrow(), ["saved", "same", "init"]);
+    assert!(matches!(result, Ok(Signed::WithPassword)));
+    assert_eq!(*backend.calls.borrow(), ["saved", "same", "init", "new", "login"]);
     assert!(route_error("test", "anisette identity: -29004".into()).is_err());
     assert!(!initial_refusal("other error -290040"));
 }
@@ -336,7 +342,7 @@ async fn directory_probes_run_during_preparation_of_an_earlier_route() {
 }
 
 #[tokio::test]
-async fn rejected_apple_init_never_rotates_through_the_new_directory() {
+async fn initial_mismatch_exhausts_each_ready_directory_entry_once() {
     let (base, list) = endpoint().await;
     let (a, first) = endpoint().await;
     let (b, second) = endpoint().await;
@@ -346,14 +352,49 @@ async fn rejected_apple_init_never_rotates_through_the_new_directory() {
     let one = tokio::spawn(serve(first, gate.clone(), 200));
     let two = tokio::spawn(serve(second, gate, 200));
     let source = format!("{base}/servers.json");
-    let backend = Backend { denied_init: true, ..Default::default() };
+    let backend = Backend { mismatches: 2, ..Default::default() };
     let result = connect(Vec::new(), Path::new("."), Saved::None, &backend, false, Some(&source));
     let err = timeout(Duration::from_secs(4), result).await.unwrap();
     assert!(matches!(err, Err(e) if e.advice.contains("-29004")));
-    assert_eq!(*backend.calls.borrow(), ["new", "init"]);
+    assert_eq!(*backend.calls.borrow(), ["new", "init", "new", "init"]);
     fetch.await.unwrap();
     one.await.unwrap();
     two.await.unwrap();
+}
+
+#[tokio::test]
+async fn device_503_then_mismatch_advances_to_third_route() {
+    let (a, first) = endpoint().await;
+    let (b, second) = endpoint().await;
+    let (c, third) = endpoint().await;
+    let gate = Arc::new(Barrier::new(3));
+    let one = tokio::spawn(serve(first, gate.clone(), 200));
+    let two = tokio::spawn(serve(second, gate.clone(), 200));
+    let three = tokio::spawn(serve(third, gate, 201));
+    let backend = Backend { offline_inits: 1, mismatches: 1, ..Default::default() };
+    let routes = vec![a, b, c.clone()];
+    let attempt = connect(routes, Path::new("."), Saved::None, &backend, true, None);
+    let (selected, (), _) = timeout(Duration::from_secs(5), attempt).await.unwrap().unwrap();
+    assert_eq!(selected, c);
+    assert_eq!(*backend.calls.borrow(), ["new", "offline", "new", "init", "new", "login"]);
+    one.await.unwrap();
+    two.await.unwrap();
+    three.await.unwrap();
+}
+
+#[test]
+fn only_initial_environment_mismatch_before_password_is_retryable() {
+    let step = |raw: &str, prompted| login_step::<()>(Err(login_error(raw.into())), prompted);
+    assert!(matches!(step(MISMATCH, false), Ok(LoginStep::Retry(_))));
+    assert!(step(MISMATCH, true).is_err());
+    for code in ["-20970", "-20101", "-22406", "-20209", "-290040"] {
+        assert!(step(&MISMATCH.replace("-29004", code), false).is_err());
+    }
+    for reason in ["HTTP 429", "2FA", "Developer error 2160", "too many requests"] {
+        assert!(step(&format!("{MISMATCH} {reason}"), false).is_err());
+    }
+    assert!(step(&MISMATCH.replace("initial login", "complete login"), false).is_err());
+    assert!(login_step::<()>(Err(Fail::by_user(MISMATCH)), false).is_err());
 }
 
 #[tokio::test]
@@ -412,7 +453,7 @@ async fn new_directory_route_can_replace_a_disconnected_initial_request() {
 pub(crate) async fn fail_before_password(home: &Path) {
     let (server, listener) = endpoint().await;
     let request = tokio::spawn(serve(listener, Arc::new(Barrier::new(1)), 200));
-    let backend = Backend { denied_init: true, ..Default::default() };
+    let backend = Backend { mismatches: 1, ..Default::default() };
     let storage = home.join("isideload");
     std::fs::create_dir_all(&storage).unwrap();
     let failed = connect(vec![server], &storage, Saved::None, &backend, false, None).await;
