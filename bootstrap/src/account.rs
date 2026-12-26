@@ -433,6 +433,10 @@ trait SignIn {
     type Session;
     type Account;
 
+    fn registration(&self, _account: &Self::Account) -> Option<[u8; 32]> {
+        None
+    }
+
     async fn reuse(
         &self,
         token: &SavedToken,
@@ -508,11 +512,16 @@ async fn connect<B: SignIn>(
     let mut probes = probes::Probes::start(servers, prefer_first, source);
     let mut failure: Option<String> = None;
     let mut attempts = 0;
+    let mut duplicates = 0;
+    let mut refused = Vec::new();
     loop {
         let (server, generator) = match probes.next(storage).await {
             Ok(next) => next,
             Err(error) => {
-                tracing::info!("Anisette: {attempts} attempted, {} candidates, none left", probes.server_count());
+                tracing::info!(
+                    "Anisette: {attempts} attempted, {} candidates, {duplicates} repeated registrations skipped, none left",
+                    probes.server_count()
+                );
                 return Err(match failure {
                     Some(raw) if initial_refusal(&raw) => login_error(raw),
                     Some(raw) => no_server(attempts, raw),
@@ -531,12 +540,21 @@ async fn connect<B: SignIn>(
                 continue;
             }
         };
+        let registration = backend.registration(&account);
+        if registration.is_some_and(|key| refused.contains(&key)) {
+            duplicates += 1;
+            tracing::info!("Anisette: #{attempts} repeats an earlier refused registration, skipping Apple init");
+            continue;
+        }
         let expired = matches!(saved, Saved::RunOut);
         let login = |started| backend.login(account, expired, &server, started);
         match probes::initial(&mut probes, login).await? {
             LoginStep::Opened(session) => return Ok((server, session, Signed::WithPassword)),
             // Already classified while the password callback was still unused.
             LoginStep::Retry(error) => {
+                if initial_refusal(&error) {
+                    refused.extend(registration);
+                }
                 remember_failure(&mut failure, report_route_failure(&server, error));
             }
         }
@@ -601,6 +619,10 @@ struct Login<'a> {
 impl SignIn for Login<'_> {
     type Session = Opened;
     type Account = AppleAccount;
+
+    fn registration(&self, account: &AppleAccount) -> Option<[u8; 32]> {
+        account.anisette_generator.prepared_registration(&account.grandslam_client.client_info)
+    }
 
     async fn reuse(
         &self,

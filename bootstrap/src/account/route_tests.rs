@@ -56,11 +56,18 @@ struct Backend {
     mismatches: usize,
     offline_inits: usize,
     previous: bool,
+    registrations: &'static [u8],
 }
 
 impl SignIn for Backend {
     type Session = ();
     type Account = u8;
+
+    fn registration(&self, _: &u8) -> Option<[u8; 32]> {
+        let calls = self.calls.borrow();
+        let count = calls.iter().filter(|&&s| matches!(s, "new" | "same")).count();
+        self.registrations.get(count - 1).map(|&key| [key; 32])
+    }
 
     async fn reuse(&self, _: &SavedToken, generator: AnisetteDataGenerator) -> Attempt<Reuse<(), u8>> {
         self.calls.borrow_mut().push("saved");
@@ -360,6 +367,81 @@ async fn initial_mismatch_exhausts_each_ready_directory_entry_once() {
     fetch.await.unwrap();
     one.await.unwrap();
     two.await.unwrap();
+}
+
+#[tokio::test]
+async fn same_registration_is_skipped_only_after_apple_refuses_init() {
+    let refused = Backend { registrations: &[1, 1], mismatches: 1, ..Default::default() };
+    let result = run(&refused, Saved::None, 201).await;
+    assert!(matches!(result, Err(e) if e.advice.contains("-29004")));
+    assert_eq!(*refused.calls.borrow(), ["new", "init", "new"]);
+
+    let transient = Backend { registrations: &[1, 1], offline_inits: 1, ..Default::default() };
+    run(&transient, Saved::None, 201).await.unwrap();
+    assert_eq!(*transient.calls.borrow(), ["new", "offline", "new", "login"]);
+
+    let other = Backend { registrations: &[1, 2], mismatches: 1, ..Default::default() };
+    run(&other, Saved::None, 201).await.unwrap();
+    assert_eq!(*other.calls.borrow(), ["new", "init", "new", "login"]);
+}
+
+async fn read_plist(listener: TcpListener) -> (String, plist::Dictionary) {
+    use tokio::io::AsyncReadExt;
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut reader = BufReader::new(socket);
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert!(reader.read_line(&mut head).await.unwrap() > 0);
+        assert!(head.len() < 8192);
+    }
+    let head = head.to_ascii_lowercase();
+    let len: usize = head.lines().find_map(|s| s.strip_prefix("content-length: "))
+        .unwrap().parse().unwrap();
+    assert!(len < 8192);
+    let mut data = vec![0; len];
+    reader.read_exact(&mut data).await.unwrap();
+    let body = "<plist version=\"1.0\"><dict><key>Response</key><dict/></dict></plist>";
+    let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+    (head, plist::from_bytes(&data).unwrap())
+}
+
+async fn service_exchange(op: &str) -> (String, plist::Dictionary) {
+    use isideload::anisette::AnisetteClientInfo;
+    use plist::{Dictionary, Value};
+    let (url, listener) = endpoint().await;
+    let server = tokio::spawn(read_plist(listener));
+    let info = AnisetteClientInfo { client_info: "<Test>".into(), user_agent: "Fixture".into() };
+    let mut gs = GrandSlam::without_url_bag(info, false).unwrap();
+    gs.client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut request = Dictionary::new();
+    request.insert("o".into(), Value::String(op.into()));
+    request.insert("cpd".into(), Value::Dictionary(Dictionary::new()));
+    let mut body = Dictionary::new();
+    body.insert("Request".into(), Value::Dictionary(request));
+    let mut extra = reqwest::header::HeaderMap::new();
+    extra.insert("Connection", reqwest::header::HeaderValue::from_static("close"));
+    gs.plist_request(&url, &body, Some(extra), false).await.unwrap();
+    server.await.unwrap()
+}
+
+#[tokio::test]
+async fn apple_wire_format_keeps_siboot_and_limits_fields_to_sign_in() {
+    for op in ["init", "complete", "apptokens", "provision"] {
+        let exchange = service_exchange(op);
+        let (head, request) = timeout(Duration::from_secs(5), exchange).await.unwrap();
+        let service = op != "provision";
+        assert!(head.contains("\r\nconnection: close\r\n"));
+        assert_eq!(head.contains("\r\nx-apple-client-app-name: siboot\r\n"), service);
+        assert_eq!(head.contains("\r\nx-apple-i-srl-no: c02000000000\r\n"), service);
+        assert_eq!(head.matches("x-apple-i-srl-no:").count(), usize::from(service));
+        assert!(!head.contains("x-apple-i-client-bundle-id:"));
+        let params = request["Request"].as_dictionary().unwrap();
+        assert_eq!(params["o"].as_string(), Some(op));
+        let cpd = params["cpd"].as_dictionary().unwrap();
+        assert_eq!(cpd.get("capp").and_then(plist::Value::as_string), service.then_some("siboot"));
+        assert!(!cpd.contains_key("X-Apple-I-SRL-NO"));
+    }
 }
 
 #[tokio::test]

@@ -36,6 +36,7 @@ mod fake_iphone;
 mod install;
 mod identity;
 mod keepalive;
+mod login_check;
 mod mobile;
 mod pairing;
 mod preflight;
@@ -143,6 +144,7 @@ fn default_home() -> PathBuf {
 
 enum Parsed {
     Run(Box<Args>),
+    LoginCheck(PathBuf),
     Help,
     Version,
 }
@@ -166,6 +168,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
     };
     let mut argv = argv.into_iter();
     let mut command_seen = false;
+    let mut login_check = false;
     while let Some(arg) = argv.next() {
         let mut value = |flag: &str| argv.next().ok_or(format!("{flag} needs a value"));
         match arg.as_str() {
@@ -198,6 +201,10 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
                 args.certificate_password_file = Some(PathBuf::from(value("--certificate-password-file")?));
             }
             "--turn-on" => args.turn_on = true,
+            "login-check" if !command_seen => {
+                login_check = true;
+                command_seen = true;
+            }
             "check" | "connect" | "developer-mode" if !command_seen => {
                 command_seen = true;
                 args.command = match arg.as_str() {
@@ -217,6 +224,9 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
     }
     if args.choose_account && (args.apple_id.is_some() || args.command != Command::All) {
         return Err("--choose-account is for installation and cannot be combined with --apple-id".into());
+    }
+    if login_check {
+        return Ok(Parsed::LoginCheck(args.home));
     }
     Ok(Parsed::Run(Box::new(args)))
 }
@@ -338,6 +348,7 @@ fn main() -> ExitCode {
             println!("siboot {VERSION}");
             return ExitCode::SUCCESS;
         }
+        Parsed::LoginCheck(home) => return login_check::print_summary(&home),
         Parsed::Run(args) => *args,
     };
 
@@ -725,6 +736,16 @@ mod tests {
         match parse_args(line.split_whitespace().map(String::from)).unwrap() {
             Parsed::Run(args) => *args,
             _ => panic!("not a run"),
+        }
+    }
+
+    #[test]
+    fn login_check_does_not_enter_the_installer() {
+        let args = ["--web", "login-check", "--home", "/test", "--ipa", "unused"];
+        let parsed = parse_args(args.into_iter().map(String::from)).unwrap();
+        assert!(matches!(parsed, Parsed::LoginCheck(root) if root == std::path::Path::new("/test")));
+        for input in ["connect login-check", "login-check connect"] {
+            assert!(parse_args(input.split_whitespace().map(String::from)).is_err());
         }
     }
 

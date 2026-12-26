@@ -171,6 +171,27 @@ impl AnisetteDataGenerator {
         }
     }
 
+    /// Compare only the prepared registration and client within a single login.
+    /// The one-time value changes for every request and is never retained here.
+    #[cfg(feature = "siboot-client")]
+    pub fn prepared_registration(&self, client: &AnisetteClientInfo) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+
+        let data = self.data.as_deref().filter(|d| !d.needs_refresh())?;
+        let mut digest = Sha256::new();
+        for field in [
+            &data.device_unique_identifier, &data.machine_id, &data.routing_info,
+            &client.client_info, &client.user_agent,
+        ] {
+            if field.trim().is_empty() {
+                return None;
+            }
+            digest.update(field.len().to_be_bytes());
+            digest.update(field.as_bytes());
+        }
+        Some(digest.finalize().into())
+    }
+
     pub async fn get_anisette_data(
         &mut self,
         gs: Arc<GrandSlam>,
