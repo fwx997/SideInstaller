@@ -220,7 +220,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # Rust 1.101 adds a linker flag that the pinned Zig 0.13 does not accept.
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
           targets: aarch64-unknown-linux-musl
