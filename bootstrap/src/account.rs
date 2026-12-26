@@ -1,27 +1,19 @@
 //! Step 4: sign in to the user's Apple Account, as SideInstaller does.
 //!
-//! The sign-in itself is rust-core's `apple_session::open`, compiled here
-//! unchanged (see main.rs): a saved developer token first, then a full
-//! GrandSlam sign-in with two-factor, the -80046 skip for Android-ADI servers,
-//! and the current-Mac identity rules. What's added is the terminal: the
-//! prompts, the order servers are tried in, and which team signs when Apple
-//! lists more than one (team.rs).
-//!
-//! Since 0.20.0 siboot also remembers the Apple Accounts that signed in
-//! (saved.rs) and offers them, and tries the token saved with one before it
-//! asks for the password, which then only comes when Apple wants it again.
-//! `open` takes the password up front, so that first try is siboot's own: the
-//! same two tries of the token `open` makes, without the login it falls back
-//! to.
+//! Race public metadata only. Reuse a saved session if possible, or prepare
+//! one account before prompting. All Apple requests and identity writes stay
+//! sequential, using the same provider throughout that server's attempt.
+
+mod probes;
+#[cfg(test)]
+mod route_tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use isideload::anisette::{
-    remote_v3::RemoteV3AnisetteProvider, AnisetteDataGenerator, AnisetteProvider,
-};
+use isideload::anisette::AnisetteDataGenerator;
 use isideload::auth::apple_account::{
     AppToken, AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse,
 };
@@ -35,7 +27,6 @@ use isideload::sideload::{SideloaderBuilder, TeamSelection};
 use isideload::util::fs_storage::FsStorage;
 use rootcause::Report;
 use serde::Deserialize;
-use tokio::sync::RwLock;
 
 use crate::apple_session;
 use crate::error_text::report_text;
@@ -44,11 +35,7 @@ use crate::saved;
 use crate::team::{self, Kind};
 use crate::{ui, web, Args, Command};
 
-/// Anisette servers on Apple's macOS ADI library, in the order SideInstaller's
-/// Auto tries them: lillq's pool (`POOL`), then the others
-/// (`AnisetteServer.macADIOrder`), then its Windows-library one. Android-library
-/// servers are left out, as there: Apple refuses the token they lead to
-/// (-80046) after the password and code have gone through.
+/// Preference order among ready servers, also used for the app handoff.
 pub const SERVERS: &[&str] = &[
     "https://ani.iloader.app",
     "https://new.ani.sidestore.io",
@@ -117,55 +104,10 @@ pub async fn sign_in(args: &Args) -> Result<Session> {
     adopt_folder_typed_as(&storage, &typed, &apple_id);
 
     let servers = candidates(args.anisette.as_deref(), last_server(&args.home).as_deref());
-    let password = match std::env::var("SIBOOT_PASSWORD") {
-        Ok(p) if !p.is_empty() => p,
-        _ => {
-            // A sign-in saved with the account first: while Apple takes it,
-            // there's no password to ask for.
-            match saved_token(&storage, &apple_id, unix_now()) {
-                Saved::Usable(token) => match with_token(&token, &servers, &storage).await? {
-                    ByToken::Opened(server, developer, teams) => {
-                        let how = Signed::WithoutPassword;
-                        return signed_in(
-                            args, &storage, &apple_id, &server, developer, teams, how,
-                        )
-                        .await;
-                    }
-                    ByToken::Refused => ui::note(saved::RUN_OUT),
-                },
-                Saved::RunOut => ui::note(saved::RUN_OUT),
-                Saved::None => {}
-            }
-            ask_password()?
-        }
-    };
-
-    let mut last_error = String::new();
-    for server in &servers {
-        ui::status(&format!("signing in through {}", host_of(server)));
-        match apple_session::open(
-            &apple_id, &password, server, &storage, true, two_factor, "Apple ID",
-        )
-        .await
-        {
-            Ok((developer, teams)) => {
-                let how = Signed::WithPassword;
-                return signed_in(args, &storage, &apple_id, server, developer, teams, how).await;
-            }
-            Err(e) => {
-                if let Some(advice) = stops_sign_in(&e) {
-                    return Err(stopped(advice, e));
-                }
-                ui::warn(&format!(
-                    "{} didn't work: {}",
-                    host_of(server),
-                    first_line(&e)
-                ));
-                last_error = e;
-            }
-        }
-    }
-    Err(no_server(servers.len(), last_error))
+    let backend = Login { apple_id: &apple_id, storage: &storage };
+    let saved = saved_token(&storage, &apple_id, unix_now());
+    let (server, (developer, teams), how) = connect(servers, &storage, saved, &backend).await?;
+    signed_in(args, &storage, &apple_id, &server, developer, teams, how).await
 }
 
 /// How the developer session came, for the line that says it's open.
@@ -201,8 +143,7 @@ async fn signed_in(
         .storage(Box::new(FsStorage::new(storage.to_path_buf())))
         .machine_name(MACHINE_NAME.to_string())
         .build();
-    // `open` has just listed the teams, so the one picked is handed over
-    // rather than listed again.
+    // The session already listed the teams.
     sideloader.set_team(picked);
     ui::ok(&match how {
         Signed::WithPassword => format!("signed in — {team}"),
@@ -471,152 +412,257 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// What the saved token came to.
-enum ByToken {
-    /// Apple opened a developer session with it, through this server.
-    Opened(String, DeveloperSession, Vec<DeveloperTeam>),
-    /// Apple turned it down: only the password signs in now.
-    Refused,
+type Opened = (DeveloperSession, Vec<DeveloperTeam>);
+type Attempt<T> = std::result::Result<T, String>;
+
+/// A provider can fail before any credentials are used. A password attempt
+/// consumes the selected account and is outside the provider retry loop.
+trait SignIn {
+    type Session;
+    type Account;
+
+    async fn reuse(
+        &self,
+        token: &SavedToken,
+        generator: AnisetteDataGenerator,
+    ) -> Attempt<Reuse<Self::Session, Self::Account>>;
+
+    async fn prepare(
+        &self,
+        generator: AnisetteDataGenerator,
+        account: Option<Self::Account>,
+    ) -> Attempt<Self::Account>;
+
+    async fn login(&self, account: Self::Account, expired: bool) -> Result<Self::Session>;
 }
 
-/// Signs in with the saved token through each server in turn, as the
-/// password would, never logging in. Stops as `sign_in` does when no server
-/// gets it to Apple, or Apple is limiting sign-ins: the password wouldn't
-/// help either, as `open` doesn't log in for those.
-async fn with_token(token: &SavedToken, servers: &[String], storage: &Path) -> Result<ByToken> {
-    let mut last_error = String::new();
-    for server in servers {
-        ui::status(&format!("signing in through {}", host_of(server)));
-        match open_with_token(token, server, storage).await {
-            Ok((developer, teams)) => {
-                let lifetime = token.lifetime(unix_now());
-                tracing::info!(
-                    "Apple ID: signed in with the saved token, so no password ({lifetime})"
-                );
-                ui::detail(&format!("used the saved sign-in: {lifetime}"));
-                return Ok(ByToken::Opened(server.clone(), developer, teams));
-            }
-            Err(Tried::Answered(e)) if refuses_token(&e) => {
-                tracing::info!(
-                    "Apple ID: Apple no longer takes the saved token ({}); asking for the password",
-                    first_line(&e)
-                );
-                return Ok(ByToken::Refused);
-            }
-            Err(Tried::Answered(e) | Tried::NotReached(e)) => {
-                if let Some(advice) = stops_sign_in(&e) {
-                    return Err(stopped(advice, e));
-                }
-                ui::warn(&format!(
-                    "{} didn't work: {}",
-                    host_of(server),
-                    first_line(&e)
-                ));
-                last_error = e;
-            }
-        }
-    }
-    Err(no_server(servers.len(), last_error))
+enum Reuse<S, A> {
+    Opened(S),
+    Expired(Option<A>),
 }
 
-/// Why the token didn't open a session through a server.
-enum Tried {
-    /// The anisette server, the network or the client failed before Apple
-    /// had it.
-    NotReached(String),
-    /// What Apple's developer portal answered.
-    Answered(String),
-}
-
-/// The saved token through `server`, tried as `apple_session::open` tries it
-/// before it logs in: on a GrandSlam client without the URL bag first, since
-/// the developer portal doesn't need it, then on one with it, which can also
-/// provision the anisette identity.
-async fn open_with_token(
-    token: &SavedToken,
-    server: &str,
+async fn connect<B: SignIn>(
+    servers: Vec<String>,
     storage: &Path,
-) -> std::result::Result<(DeveloperSession, Vec<DeveloperTeam>), Tried> {
-    let anisette = || {
-        RemoteV3AnisetteProvider::new(
-            server,
-            Box::new(FsStorage::new(storage.to_path_buf())),
-            "0".to_string(),
-        )
-        .map_err(|e| Tried::NotReached(format!("anisette provider: {}", report_text(&e))))
+    mut saved: Saved,
+    backend: &B,
+) -> Result<(String, B::Session, Signed)> {
+    let count = servers.len();
+    let mut probes = probes::Probes::start(servers);
+    let mut failure = None;
+    let (server, account) = loop {
+        let (server, generator) = match probes.next(storage).await {
+            Ok(next) => next,
+            Err(error) => return Err(failure.unwrap_or(error)),
+        };
+        ui::status(&format!("signing in through {}", host_of(&server)));
+        let result = prepare_route(backend, &mut saved, generator).await;
+        match result {
+            Ok(Route::Opened(session)) => return Ok((server, session, Signed::WithoutPassword)),
+            Ok(Route::Ready(account)) => break (server, account),
+            Err(error) => failure = Some(route_error(count, &server, error)?),
+        }
     };
+    // Cancels any slow public probes before prompting or entering 2FA.
+    drop(probes);
+    let session = backend.login(account, matches!(saved, Saved::RunOut)).await?;
+    Ok((server, session, Signed::WithPassword))
+}
 
-    let without_url_bag = async {
-        let provider = anisette()?;
-        let client_info = provider
-            .get_client_info()
-            .await
-            .map_err(|e| Tried::NotReached(format!("anisette client info: {}", report_text(&e))))?;
-        let client = GrandSlam::without_url_bag(client_info, false)
-            .map_err(|e| Tried::NotReached(format!("GrandSlam client: {}", report_text(&e))))?;
-        let mut developer = DeveloperSession::new(
-            token.app_token(),
-            token.adsid.clone(),
-            Arc::new(client),
-            AnisetteDataGenerator::new(Arc::new(RwLock::new(provider))),
-        );
-        let teams = developer
-            .list_teams()
-            .await
-            .map_err(|e| Tried::Answered(report_text(&e)))?;
-        Ok::<_, Tried>((developer, teams))
-    };
-    match without_url_bag.await {
-        Ok(opened) => return Ok(opened),
-        Err(Tried::NotReached(e) | Tried::Answered(e)) => tracing::info!(
-            "Apple ID: couldn't use the saved token straight away ({}); trying it with a full sign-in client",
-            first_line(&e)
-        ),
+enum Route<S, A> {
+    Opened(S),
+    Ready(A),
+}
+
+async fn prepare_route<B: SignIn>(
+    backend: &B,
+    saved: &mut Saved,
+    generator: AnisetteDataGenerator,
+) -> Attempt<Route<B::Session, B::Account>> {
+    let mut account = None;
+    if let Saved::Usable(token) = saved {
+        match backend.reuse(token, generator.clone()).await? {
+            Reuse::Opened(session) => {
+                let lifetime = token.lifetime(unix_now());
+                tracing::info!("Apple ID: signed in with the saved token, so no password ({lifetime})");
+                ui::detail(&format!("used the saved sign-in: {lifetime}"));
+                return Ok(Route::Opened(session));
+            }
+            Reuse::Expired(prepared) => account = prepared,
+        }
+        // A definitive refusal applies even if preparing this server fails.
+        // Leave the on-disk file alone until a successful sign-in replaces it.
+        *saved = Saved::RunOut;
+    }
+    backend.prepare(generator, account).await.map(Route::Ready)
+}
+
+fn route_error(count: usize, server: &str, error: String) -> Result<Fail> {
+    if !error.to_ascii_lowercase().contains("anisette")
+        && (stops_sign_in(&error).is_some() || apple_session::is_account_refusal(&error))
+    {
+        return Err(login_error(error));
+    }
+    ui::warn(&format!("{} didn't work: {}", host_of(server), failure_kind(&error)));
+    Ok(no_server(count, error))
+}
+
+struct Login<'a> {
+    apple_id: &'a str,
+    storage: &'a Path,
+}
+
+impl SignIn for Login<'_> {
+    type Session = Opened;
+    type Account = AppleAccount;
+
+    async fn reuse(
+        &self,
+        token: &SavedToken,
+        generator: AnisetteDataGenerator,
+    ) -> Attempt<Reuse<Opened, AppleAccount>> {
+        let info = generator.get_client_info().await.map_err(|e| report_text(&e))?;
+        let fast = GrandSlam::without_url_bag(info, false).map_err(|e| report_text(&e))?;
+        let checked = list_saved(token, Arc::new(fast), generator.clone()).await;
+        if !matches!(&checked, Err(e) if needs_url_bag(e)) {
+            return saved_result(checked, None);
+        }
+        // Only a previously unprovisioned identity needs the URL bag. This
+        // keeps the same provider and its in-memory client info throughout.
+        let account = full_client(self.apple_id, generator).await?;
+        let checked = list_saved(
+            token,
+            account.grandslam_client.clone(),
+            account.anisette_generator.clone(),
+        ).await;
+        saved_result(checked, Some(account))
     }
 
-    // Only fetches the anisette server's client info and the URL bag; no
-    // sign-in.
-    let account = AppleAccount::builder(&token.apple_id)
-        .anisette_provider(anisette()?)
-        .build()
+    async fn prepare(
+        &self,
+        generator: AnisetteDataGenerator,
+        account: Option<AppleAccount>,
+    ) -> Attempt<AppleAccount> {
+        if generator.runs_android_adi().await {
+            return Err(apple_session::ANDROID_ADI_SKIP.to_owned());
+        }
+        let mut account = match account {
+            Some(existing) => existing,
+            None => full_client(self.apple_id, generator).await?,
+        };
+        apple_session::prepare_password(&mut account).await?;
+        // client_info alone does not prove this server can supply headers.
+        // Provision and cache those on one server at a time, before prompting.
+        bounded("anisette headers", async {
+            account.anisette_generator.get_anisette_data(account.grandslam_client.clone())
+                .await.map(|_| ()).map_err(|e| format!("anisette: {}", report_text(&e)))
+        }).await?;
+        Ok(account)
+    }
+
+    async fn login(&self, account: AppleAccount, expired: bool) -> Result<Opened> {
+        let password = login_password(expired)?;
+        apple_session::login_prepared(
+            account, self.apple_id, &password, Some(self.storage), two_factor, "Apple ID", unix_now(),
+        ).await.map_err(login_error)
+    }
+}
+
+fn login_password(expired: bool) -> Result<String> {
+    if let Some(value) = std::env::var("SIBOOT_PASSWORD").ok().filter(|p| !p.is_empty()) {
+        return Ok(value);
+    }
+    if expired {
+        ui::note(saved::RUN_OUT);
+    }
+    ask_password()
+}
+
+async fn bounded<T>(stage: &str, task: impl std::future::Future<Output = Attempt<T>>) -> Attempt<T> {
+    tokio::time::timeout(std::time::Duration::from_secs(35), task)
         .await
-        .map_err(|e| {
-            Tried::NotReached(format!(
-                "anisette client info or URL bag: {}",
-                report_text(&e)
-            ))
-        })?;
+        .map_err(|_| format!("{stage}: timed out"))?
+}
+
+async fn full_client(apple_id: &str, generator: AnisetteDataGenerator) -> Attempt<AppleAccount> {
+    bounded("URL bag", async {
+        AppleAccount::new(apple_id, generator, false)
+            .await
+            .map_err(|e| format!("URL bag: {}", report_text(&e)))
+    }).await
+}
+
+async fn list_saved(
+    token: &SavedToken,
+    client: Arc<GrandSlam>,
+    generator: AnisetteDataGenerator,
+) -> Attempt<Opened> {
     let mut developer = DeveloperSession::new(
-        token.app_token(),
-        token.adsid.clone(),
-        account.grandslam_client.clone(),
-        account.anisette_generator.clone(),
+        token.app_token(), token.adsid.clone(), client, generator,
     );
-    let teams = developer
-        .list_teams()
-        .await
-        .map_err(|e| Tried::Answered(format!("developer session: {}", report_text(&e))))?;
+    let teams = bounded("developer session", async {
+        developer.list_teams().await.map_err(|e| report_text(&e))
+    }).await?;
     Ok((developer, teams))
 }
 
-/// Whether Apple's answer turned the token down, so only the password signs
-/// in now. Not when the anisette server or the network failed on the way,
-/// Apple was busy, or it refused the Apple Account itself (1102, 2160):
-/// `open` doesn't log in again for those either (its `is_transient` and
-/// `is_account_refusal`).
+fn needs_url_bag(error: &str) -> bool {
+    error.contains("Unable to find key in URL bag")
+}
+
+fn saved_result<S, A>(result: Attempt<S>, account: Option<A>) -> Attempt<Reuse<S, A>> {
+    match result {
+        Ok(session) => Ok(Reuse::Opened(session)),
+        Err(error) if refuses_token(&error) => Ok(Reuse::Expired(account)),
+        Err(error) => Err(error),
+    }
+}
+
 fn refuses_token(error: &str) -> bool {
-    let e = error.to_lowercase();
-    let transient = [
-        "anisette",
-        "error sending request",
-        "timed out",
-        "(429 ",
-        "server error (5",
-    ]
-    .iter()
-    .any(|s| e.contains(s));
-    let account = e.contains("developer error 1102") || e.contains("developer error 2160");
-    !transient && !account
+    if stops_sign_in(error).is_some() || apple_session::is_account_refusal(error) {
+        return false;
+    }
+    let text = error.to_ascii_lowercase();
+    !text.contains("anisette")
+        && (text.contains("developer error 1100:") || text.ends_with("developer error 1100")
+            || text.contains("(401 unauthorized)"))
+}
+
+fn login_error(error: String) -> Fail {
+    if let Some(advice) = stops_sign_in(&error) {
+        return stopped(advice, error);
+    }
+    Fail::new(format!("Apple sign-in failed ({})", failure_kind(&error)), error)
+}
+
+// Expose the status or stage, never raw server bodies, IDs or credentials.
+fn failure_kind(error: &str) -> String {
+    let text = error.to_ascii_lowercase();
+    for prefix in ["developer error ", "http status client error (", "http status server error (", "http "] {
+        let Some((_, tail)) = text.split_once(prefix) else { continue };
+        let code: String = tail.chars().take_while(char::is_ascii_digit).take(5).collect();
+        if !code.is_empty() {
+            let source = if prefix.starts_with("http") { "HTTP" } else { "Apple" };
+            return format!("{source} {code}");
+        }
+    }
+    if let Some(code) = text.split(|c: char| !c.is_ascii_digit() && c != '-')
+        .find(|s| s.len() == 6 && s.starts_with('-') && s[1..].bytes().all(|c| c.is_ascii_digit()))
+    {
+        return format!("Apple {code}");
+    }
+    for (needle, kind) in [
+        ("timed out", "timeout"), ("error sending request", "network"),
+        ("android adi", "Android ADI"), ("anisette", "Anisette"),
+        ("url bag", "URL bag"), ("initial login", "Apple init"),
+        ("2fa", "2FA"), ("list teams", "developer teams"),
+        ("developer session", "developer session"),
+    ] {
+        if text.contains(needle) {
+            return kind.into();
+        }
+    }
+    "Apple ID".into()
 }
 
 /// The team that signs: the only one Apple lists, or the one picked when it
@@ -748,10 +794,17 @@ fn stops_sign_in(error: &str) -> Option<&'static str> {
              you're sure they're right, Apple may be limiting sign-ins: wait a while first.",
         );
     }
-    if error.contains("429") || error.to_ascii_lowercase().contains("too many") {
+    if error.contains("429 Too Many Requests")
+        || error.contains("HTTP 429")
+        || error.contains("(429 ")
+        || error.to_ascii_lowercase().contains("too many requests")
+    {
         return Some(
             "Apple is limiting sign-in attempts for now. Wait a while, then run siboot again.",
         );
+    }
+    if error.contains("-20209") {
+        return Some("Apple Account locked (-20209).");
     }
     if error.contains("No 2FA") {
         return Some(CANCELLED);
@@ -1232,11 +1285,14 @@ mod tests {
         for refused in [
             " ● Developer error 1100: Your session has expired. Please log in.",
             " ● Developer request failed\n ● HTTP status client error (401 Unauthorized) for url (https://developerservices2.apple.com/)",
-            "developer session:  ● Failed to extract developer request result",
         ] {
             assert!(refuses_token(refused), "{refused}");
         }
         for not_refused in [
+            "developer session:  ● Failed to extract developer request result",
+            "Failed to get anisette headers: HTTP status client error (401 Unauthorized)",
+            "Developer request timed out",
+            "No 2FA code provided, aborting",
             " ● Failed to get anisette headers\n ● HTTP status server error (522 <unknown status code>)",
             " ● error sending request for url (https://developerservices2.apple.com/services/QH65B2/listTeams.action)",
             " ● HTTP status client error (429 Too Many Requests) for url (https://developerservices2.apple.com/)",

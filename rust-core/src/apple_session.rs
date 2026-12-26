@@ -199,7 +199,7 @@ fn is_transient(error: &str) -> bool {
 /// doesn't change: 1102 (its owner's age) and 2160 (its email address isn't
 /// verified). They're returned to the caller as-is and the saved session is
 /// kept, since signing in again only meets the same refusal.
-fn is_account_refusal(error: &str) -> bool {
+pub(crate) fn is_account_refusal(error: &str) -> bool {
     let e = error.to_lowercase();
     e.contains("developer error 1102") || e.contains("developer error 2160")
 }
@@ -306,12 +306,21 @@ where
         }
     }
 
+    prepare_password(&mut account).await?;
+    login_prepared(
+        account, apple_id, password, remember.then_some(storage_dir), two_factor, label, now,
+    ).await
+}
+
+/// Apply the same identity rules for the app and the Open Minis installer.
+/// Must run before warming headers, as selecting an identity clears them.
+pub(crate) async fn prepare_password(account: &mut AppleAccount) -> Result<(), String> {
     // Apple refuses the developer token for anisette from its Android library
     // (-80046), but only once the password and the second factor have gone
     // through, so a full sign-in through such a server isn't started. A saved
     // token, tried above, may still work there.
     if account.anisette_generator.runs_android_adi().await {
-        tracing::info!("{label}: {ANDROID_ADI_SKIP}");
+        tracing::info!("{ANDROID_ADI_SKIP}");
         return Err(ANDROID_ADI_SKIP.to_string());
     }
     // A sign-in that reports a current Mac does it with an identity
@@ -320,6 +329,24 @@ where
     // identity from before is left for its saved token.
     account.anisette_generator.require_current_mac_identity().await;
 
+    Ok(())
+}
+
+/// An already prepared provider has no further saved-session lookup. Never
+/// re-enter the provider selection loop from a password or 2FA prompt.
+pub(crate) async fn login_prepared<C, Fut>(
+    mut account: AppleAccount,
+    apple_id: &str,
+    password: &str,
+    storage: Option<&Path>,
+    two_factor: C,
+    label: &str,
+    now: u64,
+) -> Result<(DeveloperSession, Vec<DeveloperTeam>), String>
+where
+    C: Fn(TwoFactorCallbackParams) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<TwoFactorCallbackResponse, Report>> + Send,
+{
     tracing::info!("{label}: logging in");
     account
         .login(password, two_factor)
@@ -339,7 +366,7 @@ where
         .ok_or("developer session: the sign-in response carried no adsid")?
         .to_string();
 
-    if remember {
+    if let Some(storage_dir) = storage {
         let saved = SavedSession::new(apple_id, &adsid, &token, now);
         match store(storage_dir, &saved) {
             Ok(()) => tracing::info!(
