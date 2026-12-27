@@ -371,16 +371,16 @@ async fn initial_mismatch_exhausts_each_ready_directory_entry_once() {
 
 #[tokio::test]
 async fn same_registration_is_skipped_only_after_apple_refuses_init() {
-    let refused = Backend { registrations: &[1, 1], mismatches: 1, ..Default::default() };
+    let refused = Backend { previous: true, registrations: &[1, 1], mismatches: 1, ..Default::default() };
     let result = run(&refused, Saved::None, 201).await;
     assert!(matches!(result, Err(e) if e.advice.contains("-29004")));
     assert_eq!(*refused.calls.borrow(), ["new", "init", "new"]);
 
-    let transient = Backend { registrations: &[1, 1], offline_inits: 1, ..Default::default() };
+    let transient = Backend { previous: true, registrations: &[1, 1], offline_inits: 1, ..Default::default() };
     run(&transient, Saved::None, 201).await.unwrap();
     assert_eq!(*transient.calls.borrow(), ["new", "offline", "new", "login"]);
 
-    let other = Backend { registrations: &[1, 2], mismatches: 1, ..Default::default() };
+    let other = Backend { previous: true, registrations: &[1, 2], mismatches: 1, ..Default::default() };
     run(&other, Saved::None, 201).await.unwrap();
     assert_eq!(*other.calls.borrow(), ["new", "init", "new", "login"]);
 }
