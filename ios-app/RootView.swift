@@ -26,6 +26,7 @@ struct RootView: View {
         case location(ToolPopup)
         case apps(ToolPopup)
         case jit(ToolPopup)
+        case portal(ToolPopup)
     }
 
     /// Popups that always come up together, so they share one card.
@@ -58,7 +59,8 @@ struct RootView: View {
     /// Watched so switching Apple ID invalidates every cached sign-in below.
     @EnvironmentObject private var accounts: AccountStore
     /// Owned here so they survive tab switches and share the one `Engine`.
-    @StateObject private var certManager = CertManager()
+    @ObservedObject private var certManager = CertManager.shared
+    @StateObject private var portalManager = DeveloperPortalManager()
     /// The app's own, shared with the JIT page, which generates a missing
     /// pairing file with it.
     @ObservedObject private var pairingManager = PairingManager.shared
@@ -88,6 +90,7 @@ struct RootView: View {
                       certManager: certManager,
                       locationManager: locationManager,
                       entitlementsManager: entitlementsManager,
+                      portalManager: portalManager,
                       appsManager: appsManager,
                       sideBySideManager: sideBySideManager,
                       sourcesManager: sourcesManager,
@@ -102,7 +105,7 @@ struct RootView: View {
             SICompanionBridge.bind(pairing: pairingManager, certificates: certManager,
                                    entitlements: entitlementsManager, location: locationManager,
                                    apps: appsManager, sideBySide: sideBySideManager,
-                                   jit: jitManager)
+                                   jit: jitManager, portal: portalManager)
         }
         // A link's install or pairing file ends up on the Install tab, so its
         // popup comes up over that.
@@ -135,6 +138,7 @@ struct RootView: View {
             engine.forgetAppleSession()
             certManager.signOut()
             entitlementsManager.signOut()
+            portalManager.signOut()
             sideBySideManager.signOut()
             // A new Apple ID may be the one the handed-over certificate is for.
             certManager.importHandedOverCertificate()
@@ -208,13 +212,21 @@ struct RootView: View {
     /// whose run is waiting on its popups ahead of the others, so those are
     /// never pushed down out of sight.
     private var popups: [PopupItem] {
-        let pages = [engine.popups.map(PopupItem.install),
+        let install = engine.popups
+        let certificates = certManager.popups.map(PopupItem.certificates)
+        // The error 7460 popup's buttons go through the Certificates manager.
+        // What they ran into comes above that popup, whose card is taller than
+        // the screen: under it, nobody would see it.
+        let certificatesFirst = install.contains(.certConflict)
+        let pages = [certificatesFirst ? certificates : [],
+                     install.map(PopupItem.install),
                      pairingManager.popups.map(PopupItem.pairing),
-                     certManager.popups.map(PopupItem.certificates),
+                     certificatesFirst ? [] : certificates,
                      entitlementsManager.popups.map(PopupItem.entitlements),
                      locationManager.popups.map(PopupItem.location),
                      appsManager.popups.map(PopupItem.apps),
-                     jitManager.popups.map(PopupItem.jit)]
+                     jitManager.popups.map(PopupItem.jit),
+                     portalManager.popups.map(PopupItem.portal)]
         let waiting = pages.filter { $0.contains(where: blocks) }
         let others = pages.filter { !$0.contains(where: blocks) }
         return Array((waiting + others).joined())
@@ -245,10 +257,10 @@ struct RootView: View {
         switch item {
         case .install(.error), .install(.certConflict), .pairing(.error),
              .certificates(.error), .entitlements(.error), .location(.error), .apps(.error),
-             .jit(.error):
+             .jit(.error), .portal(.error):
             .error
         case .install(.success), .pairing(.success),
-             .certificates(.success), .location(.success), .apps(.success), .jit(.success):
+             .certificates(.success), .location(.success), .apps(.success), .jit(.success), .portal(.success):
             .success
         // Apple granting nothing it was asked for is a failure.
         case .entitlements(.results(_, let outcomes)):
@@ -270,7 +282,7 @@ struct RootView: View {
         case .install(let popup):    engine.blocks(popup)
         case .pairing(let popup):    pairingManager.blocks(popup)
         // The Tools pages only report; nothing waits on their popups.
-        case .certificates, .entitlements, .location, .apps, .jit: false
+        case .certificates, .entitlements, .location, .apps, .jit, .portal: false
         }
     }
 
@@ -307,7 +319,7 @@ struct RootView: View {
             nil
         case .pairing(.pairingCode), .pairing(.pairInSettings):
             .pairingPage
-        case .pairing, .certificates, .entitlements, .location, .apps, .jit:
+        case .pairing, .certificates, .entitlements, .location, .apps, .jit, .portal:
             nil
         }
     }
@@ -346,6 +358,7 @@ struct RootView: View {
         case .location(let popup):     locationManager.closePopup(popup)
         case .apps(let popup):         appsManager.closePopup(popup)
         case .jit(let popup):          jitManager.closePopup(popup)
+        case .portal(let popup):       portalManager.closePopup(popup)
         }
     }
 
@@ -387,6 +400,8 @@ struct RootView: View {
             toolPopup(popup, successTitle: L("Sideloaded apps")) { appsManager.closePopup(popup) }
         case .jit(let popup):
             toolPopup(popup, successTitle: L("JIT")) { jitManager.closePopup(popup) }
+        case .portal(let popup):
+            toolPopup(popup, successTitle: L("Developer portal")) { portalManager.closePopup(popup) }
         }
     }
 
@@ -574,6 +589,7 @@ struct ToolsView: View {
     @ObservedObject var certManager: CertManager
     @ObservedObject var locationManager: LocationManager
     @ObservedObject var entitlementsManager: EntitlementsManager
+    @ObservedObject var portalManager: DeveloperPortalManager
     @ObservedObject var appsManager: SideloadedAppsManager
     @ObservedObject var sideBySideManager: SideBySideManager
     @ObservedObject var sourcesManager: SourcesManager
@@ -648,6 +664,14 @@ struct ToolsView: View {
                         }
                         .buttonStyle(.plain, sound: .tick)
                         .cascadeItem(rowIndex(7))
+                        NavigationLink {
+                            DeveloperPortalView(manager: portalManager, certManager: certManager,
+                                                entitlementsManager: entitlementsManager)
+                        } label: {
+                            ToolTile(icon: "person.text.rectangle", title: L("Developer portal"))
+                        }
+                        .buttonStyle(.plain, sound: .tick)
+                        .cascadeItem(rowIndex(8))
                     }
                 }
                 // No bottom padding: the tab bar's inset already clears the last

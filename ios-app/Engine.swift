@@ -570,6 +570,7 @@ final class Engine {
     @ObservationIgnored private var appIDCostReply: CheckedContinuation<Bool, Never>?
     /// The `sideinstaller://` link waiting for the go-ahead.
     private(set) var pendingLink: DeepLink?
+    @ObservationIgnored private var pendingSourceRelease: SourceRelease?
     /// When SideStore was last asked for its pairing file, so the file it sends
     /// back can be told from one some other link brought.
     @ObservationIgnored private var sideStorePairingRequestedAt: Date?
@@ -1921,6 +1922,11 @@ final class Engine {
     @MainActor
     @discardableResult
     func importCustomIPA(fromLink text: String) async -> Bool {
+        await importCustomIPA(fromLink: text, release: nil)
+    }
+
+    @MainActor
+    private func importCustomIPA(fromLink text: String, release: SourceRelease?) async -> Bool {
         guard !isImportingIPA else { return false }
         guard let url = Self.downloadLink(text) else {
             lastError = ErrorHelp.explained(L("That isn't a link SideInstaller can download. Paste the whole https:// address the .ipa downloads from."))
@@ -1949,6 +1955,7 @@ final class Engine {
             // The download lives in its own staging directory; remove all of it.
             defer { try? FileManager.default.removeItem(at: downloaded.deletingLastPathComponent()) }
             let dest = try await Self.copyImport(from: downloaded)
+            if let release { SourceReleaseLedger.recordDownload(dest, of: release) }
             showCustomImport(dest)
             // Clear the cached path so the next run uses the new file.
             if downloadedSource == .custom { downloadedIPAPath = nil }
@@ -2333,9 +2340,11 @@ final class Engine {
         // installing itself is noted first: iOS ends this process as it
         // replaces the app, before anything after the install runs (#194).
         let installed = signedAppBundleID()
+        let ipa = downloadedIPAPath.map { URL(fileURLWithPath: $0) }
         let replacesItself = installed != nil && installed == Bundle.main.bundleIdentifier
         if replacesItself, let installed {
             InstalledAppsLedger.record(installed, flush: true)
+            SourceReleaseLedger.recordInstall(installed, from: ipa, flush: true)
         }
         do {
             // iOS drops the idle tunnel during sign-in and signing, and
@@ -2357,6 +2366,7 @@ final class Engine {
         installProgress = 1
         if !replacesItself, let installed {
             InstalledAppsLedger.record(installed)
+            SourceReleaseLedger.recordInstall(installed, from: ipa)
         }
         setStep(.install, .done)
     }
@@ -3373,6 +3383,11 @@ final class Engine {
     /// downloaded or imported yet.
     @MainActor
     func receiveLink(_ url: URL) {
+        receiveLink(url, release: nil)
+    }
+
+    @MainActor
+    func receiveLink(_ url: URL, release: SourceRelease?) {
         let answersSideStore = sideStorePairingRequestedAt
             .map { Date().timeIntervalSince($0) < Self.sideStoreReplyWindow } ?? false
         let answersCertificateRequest = sideStoreCertificateRequest
@@ -3395,6 +3410,7 @@ final class Engine {
                 certificateToImport = CertificateImport(certificate: cert, retryInstall: retryInstall)
                 return
             }
+            pendingSourceRelease = release
             pendingLink = link
             log("Link: \(link.logDescription). \(isRunning ? "It asks once this install ends." : "Waiting for the go-ahead.")")
         }
@@ -3405,6 +3421,8 @@ final class Engine {
     @MainActor
     func answerLink(_ accept: Bool) {
         guard let link = pendingLink else { return }
+        let release = pendingSourceRelease
+        pendingSourceRelease = nil
         pendingLink = nil
         guard accept else {
             log("Link dismissed.")
@@ -3413,7 +3431,7 @@ final class Engine {
         lastError = nil
         switch link {
         case .install(let url):
-            installLinkedIPA(url)
+            installLinkedIPA(url, release: release)
         case .pairingFile(let file):
             do {
                 try adoptPairingFile(file.data, kind: file.kind, name: file.displayName)
@@ -3431,6 +3449,11 @@ final class Engine {
     /// and the update banner.
     @MainActor
     func installLinkedIPA(_ url: URL) {
+        installLinkedIPA(url, release: nil)
+    }
+
+    @MainActor
+    private func installLinkedIPA(_ url: URL, release: SourceRelease?) {
         if Self.isBuiltInCompanion && url.absoluteString == UpdateChecker.releaseIPAURL {
             openCompanionUpdates()
             return
@@ -3441,7 +3464,7 @@ final class Engine {
         Task { @MainActor in
             // Installs only what the link brought: a failed download leaves
             // its error up instead of installing the previous import.
-            guard await self.importCustomIPA(fromLink: url.absoluteString) else { return }
+            guard await self.importCustomIPA(fromLink: url.absoluteString, release: release) else { return }
             self.runOneClick()
         }
     }

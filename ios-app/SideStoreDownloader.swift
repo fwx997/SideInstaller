@@ -1258,7 +1258,7 @@ enum SideStoreDownloader {
 
     /// True when iOS `os` is in a listing's range: `min` or later, and `max`
     /// or earlier when it gives one. A bound that isn't a version is no bound.
-    private static func runs(on os: OperatingSystemVersion, from min: String?, to max: String?) -> Bool {
+    static func runs(on os: OperatingSystemVersion, from min: String?, to max: String?) -> Bool {
         let key = { (v: OperatingSystemVersion) in (v.majorVersion, v.minorVersion, v.patchVersion) }
         if let min = min.flatMap(osVersion), key(os) < key(min) { return false }
         if let max = max.flatMap(osVersion), key(os) > key(max) { return false }
@@ -1277,7 +1277,7 @@ enum SideStoreDownloader {
     }
 
     /// "27.2", or "26.0.1" when there's a patch number.
-    private static func osText(_ os: OperatingSystemVersion) -> String {
+    static func osText(_ os: OperatingSystemVersion) -> String {
         os.patchVersion == 0 ? "\(os.majorVersion).\(os.minorVersion)"
                              : "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
     }
@@ -2608,7 +2608,7 @@ enum DownloadLedger {
 
     /// Size and modification time, so a file replaced under the same name stops
     /// matching. Assumes nothing downstream rewrites the IPA in place.
-    private static func fingerprint(_ url: URL) -> String? {
+    static func fingerprint(_ url: URL) -> String? {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
         let size = (attrs[.size] as? Int) ?? 0
         let modified = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
@@ -2617,7 +2617,7 @@ enum DownloadLedger {
 
     /// Ledger key: the path relative to Documents (the container path changes on
     /// app updates, and an import can share a filename with a download).
-    private static func key(_ url: URL) -> String {
+    static func key(_ url: URL) -> String {
         let docs = IPALibrary.documentsDir.standardizedFileURL.path
         let path = url.standardizedFileURL.path
         guard path.hasPrefix(docs + "/") else { return url.lastPathComponent }

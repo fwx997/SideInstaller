@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import SideInstaller
 
 /// Reading AltStore-format sources, and what the Sources page makes of them.
@@ -79,9 +80,9 @@ struct SourcesTests {
                                         "CFBundleShortVersionString": version]
             return SideloadedAppStatus(app: try #require(SideloadedApp(plist: plist)), profiles: [])
         }
-        #expect(SourcesManager.installedVersion(of: app, in: [
-            try installed("com.SideStore.SideStore.X53M69UJ7U", "0.6.4")]) == "0.6.4")
-        #expect(SourcesManager.installedVersion(of: app, in: [
+        #expect(SourcesManager.installedApp(of: app, in: [
+            try installed("com.SideStore.SideStore.X53M69UJ7U", "0.6.4")])?.version == "0.6.4")
+        #expect(SourcesManager.installedApp(of: app, in: [
             try installed("com.SideStore.SideStore.Widget", "0.6.4")]) == nil)
 
         func listing(_ version: String?) -> SourceListing {
@@ -97,6 +98,231 @@ struct SourcesTests {
         #expect(!listing("0.6.2").isDowngrade(to: newest))
         #expect(listing("0.6.2").isDowngrade(to: older))
         #expect(!listing(nil).isDowngrade(to: older))
+    }
+
+    /// An app whose only version is 1.0.1, with `fields` beside it.
+    private func offered(_ fields: String) throws -> SourceApp {
+        try #require(try source("""
+        {"name": "Test", "apps": [{"bundleIdentifier": "com.example.app", "name": "App",
+          "versions": [{"version": "1.0.1", \(fields) "downloadURL": "https://example.com/app.ipa"}]}]}
+        """).apps.first)
+    }
+
+    /// That version as it's noted when it's installed.
+    private func noted(_ fields: String, from other: URL? = nil) throws -> SourceRelease {
+        let version = try #require(try offered(fields).latest)
+        return SourceRelease(version, source: other ?? sourceURL)
+    }
+
+    private func onDevice(_ app: SourceApp, version: String = "1.0.1", build: String? = "2",
+                          release: SourceRelease? = nil) -> SourceListing {
+        SourceListing(app: app, sourceURL: sourceURL, sourceName: "Test", installedVersion: version,
+                      installedBuild: build, installedRelease: release)
+    }
+
+    @Test("The build and marketing versions are read, listed or at the top level")
+    func buildAndMarketingVersions() throws {
+        let apps = try source("""
+        {"name": "Test", "apps": [
+          {"bundleIdentifier": "com.example.listed", "name": "Listed", "versions": [
+             {"version": "1.0.1", "buildVersion": "2", "marketingVersion": "1.0.2",
+              "downloadURL": "https://example.com/1.ipa"},
+             {"version": "1.0", "downloadURL": "https://example.com/0.ipa"}]},
+          {"bundleIdentifier": "com.example.flat", "name": "Flat", "version": "1.0.1", "buildVersion": "3",
+           "marketingVersion": "1.0.3", "downloadURL": "https://example.com/flat.ipa"}
+        ]}
+        """).apps
+        let listed = apps[0], flat = apps[1]
+        #expect(listed.versions.map(\.buildVersion) == ["2", nil])
+        #expect(listed.versions.map(\.marketingVersion) == ["1.0.2", nil])
+        #expect(flat.latest?.buildVersion == "3")
+        #expect(flat.latest?.marketingVersion == "1.0.3")
+    }
+
+    @Test("A newer marketing version of the same version and build is an update (#266)")
+    func marketingUpdates() throws {
+        let oldFields = #""buildVersion": "2", "marketingVersion": "1.0.1","#
+        let newFields = #""buildVersion": "2", "marketingVersion": "1.0.2","#
+        let unnamedFields = #""buildVersion": "2","#
+        let old = try offered(oldFields), new = try offered(newFields), unnamed = try offered(unnamedFields)
+        let named = try offered(#""buildVersion": "2", "marketingVersion": "Spring 2","#)
+        let oldNoted = try noted(oldFields), newNoted = try noted(newFields)
+        let unnamedNoted = try noted(unnamedFields)
+        let elsewhere = try noted(oldFields, from: URL(string: "https://example.org/source.json"))
+
+        let update = onDevice(new, release: oldNoted).update
+        #expect(update?.from == "1.0.1")
+        #expect(update?.to == "1.0.2")
+        // Once it's installed, or when the source goes back to the older one.
+        #expect(!onDevice(new, release: newNoted).hasUpdate)
+        #expect(!onDevice(old, release: newNoted).hasUpdate)
+        // Nothing to compare with: no record, one without a marketing version,
+        // or another source's.
+        #expect(!onDevice(new).hasUpdate)
+        #expect(!onDevice(new, release: unnamedNoted).hasUpdate)
+        #expect(!onDevice(new, release: elsewhere).hasUpdate)
+        // The source has none any more, or a name.
+        #expect(!onDevice(unnamed, release: oldNoted).hasUpdate)
+        #expect(!onDevice(named, release: oldNoted).hasUpdate)
+        // Another tool has installed a newer version or build since.
+        #expect(!onDevice(new, version: "1.0.3", release: oldNoted).hasUpdate)
+        #expect(!onDevice(new, build: "3", release: oldNoted).hasUpdate)
+    }
+
+    @Test("A newer build of the same version is an update")
+    func buildUpdates() throws {
+        let fields = #""buildVersion": "10","#
+        let app = try offered(fields), release = try noted(fields)
+        let update = onDevice(app, build: "9").update
+        #expect(update?.from == "1.0.1 (9)")
+        #expect(update?.to == "1.0.1 (10)")
+        #expect(!onDevice(app, build: "10").hasUpdate)
+        #expect(!onDevice(app, build: "11").hasUpdate)
+        #expect(!onDevice(app, build: "1A23").hasUpdate)
+        #expect(!onDevice(app, build: nil).hasUpdate)
+        // Installed from that release, whose IPA has another build number.
+        #expect(!onDevice(app, build: "9", release: release).hasUpdate)
+    }
+
+    @Test("An install is noted as the source release its IPA was downloaded as")
+    func releaseLedger() throws {
+        let suite = "SourcesTests"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ipa = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SourcesTests-\(UUID().uuidString).ipa")
+        defer { try? FileManager.default.removeItem(at: ipa) }
+        try Data("one".utf8).write(to: ipa)
+        let release = try noted(#""buildVersion": "2", "marketingVersion": "1.0.1","#)
+        let id = "com.example.app.ABCDE12345"
+
+        SourceReleaseLedger.recordInstall(id, from: ipa, defaults: defaults)
+        #expect(SourceReleaseLedger.installed(defaults).isEmpty)
+        SourceReleaseLedger.recordDownload(ipa, of: release, defaults: defaults)
+        SourceReleaseLedger.recordInstall(id, from: ipa, defaults: defaults)
+        #expect(SourceReleaseLedger.installed(defaults) == [id: release])
+
+        // It goes with the app.
+        SourceReleaseLedger.keep([id], defaults: defaults)
+        #expect(SourceReleaseLedger.installed(defaults) == [id: release])
+        SourceReleaseLedger.keep(["com.example.other"], defaults: defaults)
+        #expect(SourceReleaseLedger.installed(defaults).isEmpty)
+
+        // Another file under the same name isn't that release, and installing
+        // it clears the record.
+        SourceReleaseLedger.recordInstall(id, from: ipa, defaults: defaults)
+        #expect(SourceReleaseLedger.installed(defaults) == [id: release])
+        try Data("another".utf8).write(to: ipa)
+        SourceReleaseLedger.recordInstall(id, from: ipa, defaults: defaults)
+        #expect(SourceReleaseLedger.installed(defaults).isEmpty)
+    }
+
+    @Test("The version offered is the newest this iPhone's iOS takes")
+    func iOSRanges() throws {
+        let apps = try source("""
+        {"name": "Test", "apps": [
+          {"bundleIdentifier": "com.example.app", "name": "App", "versions": [
+             {"version": "4.0", "downloadURL": "https://example.com/4.ipa", "minOSVersion": "99.0"},
+             {"version": "3.0", "downloadURL": "https://example.com/3.ipa", "minOSVersion": "15.0", "maxOSVersion": "98.6"},
+             {"version": "2.0", "downloadURL": "https://example.com/2.ipa", "maxOSVersion": "14.8"},
+             {"version": "1.0", "downloadURL": "https://example.com/1.ipa"}]},
+          {"bundleIdentifier": "com.example.new", "name": "New", "version": "2.0", "minOSVersion": "99.0",
+           "downloadURL": "https://example.com/new.ipa"}
+        ]}
+        """).apps
+        let app = apps[0], tooNew = apps[1]
+        #expect(app.versions.map(\.runsHere) == [false, true, false, true])
+        #expect(app.versions.map(\.osRange) == ["iOS 99.0+", "iOS 15.0–98.6", "iOS ≤ 14.8", nil])
+        #expect(app.latest?.version == "3.0")
+        #expect(app.otherVersions.map(\.version) == ["4.0", "2.0", "1.0"])
+        // With none it takes, the newest shows, but is no update.
+        #expect(tooNew.latest?.version == "2.0")
+        #expect(tooNew.latest?.runsHere == false)
+        #expect(tooNew.otherVersions.isEmpty)
+
+        func hasUpdate(_ app: SourceApp, from version: String) -> Bool {
+            SourceListing(app: app, sourceURL: sourceURL, sourceName: "Test", installedVersion: version).hasUpdate
+        }
+        #expect(hasUpdate(app, from: "1.0"))
+        #expect(!hasUpdate(app, from: "3.0"))
+        #expect(!hasUpdate(tooNew, from: "1.0"))
+    }
+
+    @Test("Release channels: stable stands in for missing versions, the others are beta tracks")
+    func betaTracks() throws {
+        let apps = try source("""
+        {"name": "Test", "apps": [
+          {"bundleIdentifier": "com.example.lc", "name": "LC",
+           "versions": [{"version": "3.7", "downloadURL": "https://example.com/3.7.ipa"},
+                        {"version": "3.6", "downloadURL": "https://example.com/3.6.ipa"}],
+           "releaseChannels": [
+             {"track": "Nightly", "releases": [
+               {"version": "4.1", "downloadURL": "https://example.com/n2.ipa", "minOSVersion": "99.0"},
+               {"version": "4.0", "date": "2026-12-14T02:54:46Z", "downloadURL": "https://example.com/n1.ipa", "size": 5}]},
+             {"track": "nightly", "releases": [{"version": "9.9", "downloadURL": "https://example.com/again.ipa"}]},
+             {"track": "stable", "releases": [{"version": "3.7", "downloadURL": "https://example.com/3.7.ipa"}]},
+             {"track": "broken", "releases": [{"version": "1.0"}]},
+             {"track": "empty", "releases": []}, "not a track"]},
+          {"bundleIdentifier": "com.example.channels", "name": "Channels only",
+           "releaseChannels": [{"track": "stable", "releases": [{"version": "1.0", "downloadURL": "https://example.com/1.ipa"}]}]},
+          {"bundleIdentifier": "com.example.nightly", "name": "Nightly only",
+           "releaseChannels": [{"track": "nightly", "releases": [{"version": "2.0", "downloadURL": "https://example.com/2.ipa"}]}]}
+        ]}
+        """).apps
+        #expect(apps.count == 3)
+        let app = apps[0]
+        #expect(app.latest?.version == "3.7")
+        #expect(app.betaTracks.map(\.name) == ["nightly"])
+        // As with the versions, the newest build this iPhone's iOS takes.
+        #expect(app.betaTracks.first?.latest.version == "4.0")
+        #expect(app.history.map(\.version.version) == ["3.6", "4.1"])
+        #expect(app.history.map(\.track) == [nil, "nightly"])
+        #expect(apps[1].latest?.version == "1.0")
+        #expect(apps[1].betaTracks.isEmpty)
+        // An app with nothing but nightly builds is listed, with no version to
+        // offer at the top and no update to announce.
+        #expect(apps[2].latest == nil)
+        #expect(apps[2].betaTracks.first?.latest.version == "2.0")
+        #expect(!SourceListing(app: apps[2], sourceURL: sourceURL, sourceName: "Test", installedVersion: "1.0").hasUpdate)
+    }
+
+    @Test("Screenshots in each of the ways sources give them")
+    func screenshots() throws {
+        let one = #""https://example.com/1.png""#
+        func shots(_ fields: String) throws -> [String] {
+            let app = try source("""
+            {"name": "Test", "apps": [{"bundleIdentifier": "a.b", "name": "A", \(fields)
+              "versions": [{"version": "1.0", "downloadURL": "https://example.com/1.ipa"}]}]}
+            """).apps.first
+            return try #require(app).screenshots.map(\.lastPathComponent)
+        }
+        #expect(try shots("").isEmpty)
+        #expect(try shots(#""screenshots": [\#(one), "ftp://example.com/no.png"],"#) == ["1.png"])
+        #expect(try shots(#""screenshots": [{"imageURL": \#(one), "width": 1, "height": 2}, \#(one)],"#) == ["1.png", "1.png"])
+        #expect(try shots(#""screenshots": {"iphone": [\#(one)], "ipad": [{"imageURL": "https://example.com/2.png"}]},"#)
+                == ["1.png", "2.png"])
+        #expect(try shots(#""screenshotURLs": [\#(one)],"#) == ["1.png"])
+        #expect(try shots(#""screenshotURLs": [\#(Array(repeating: one, count: 9).joined(separator: ","))],"#).count == 6)
+    }
+
+    @Test("A source that can't be reached keeps the apps it had")
+    func keptCopy() throws {
+        let url = URL(string: "https://example.com/\(UUID().uuidString).json")!
+        #expect(SourcesManager.kept(of: url) == nil)
+        let json = #"{"name": "Kept", "apps": [{"bundleIdentifier": "a.b", "name": "A", "version": "1.0", "downloadURL": "https://example.com/1.ipa"}]}"#
+        SourcesManager.keep(Data(json.utf8), of: url)
+        #expect(SourcesManager.kept(of: url)?.apps.map(\.name) == ["A"])
+        #expect(SourcesManager.kept(of: URL(string: "https://example.com/other.json")!) == nil)
+    }
+
+    @Test("Asked again after a dropped connection or a server error, not after a refusal")
+    func retries() {
+        #expect(SourcesManager.isPassing(SourcesManager.FetchError.status(503)))
+        #expect(SourcesManager.isPassing(URLError(.networkConnectionLost)))
+        #expect(!SourcesManager.isPassing(SourcesManager.FetchError.status(404)))
+        #expect(!SourcesManager.isPassing(SourcesManager.FetchError.notASource))
+        #expect(!SourcesManager.isPassing(URLError(.timedOut)))
     }
 
     @Test("Builds of one app listed side by side keep apart")
@@ -131,5 +357,21 @@ struct SourcesTests {
         #expect(ReleaseNotesText.opensLink(URL(string: "HTTP://example.com")!))
         #expect(!ReleaseNotesText.opensLink(URL(string: "sidestore://pairing?urlname=x")!))
         #expect(!ReleaseNotesText.opensLink(URL(string: "sideinstaller://install?url=https://example.com/a.ipa")!))
+    }
+
+    @Test("An icon is decoded at the size it is drawn, whatever its own")
+    func iconThumbnail() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let large = UIGraphicsImageRenderer(size: CGSize(width: 1024, height: 512), format: format).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1024, height: 512))
+        }
+        let png = try #require(large.pngData())
+        let small = try #require(IconThumbnails.thumbnail(of: png, pixels: 96)?.cgImage)
+        #expect(small.width == 96)
+        #expect(small.height == 48)
+        #expect(IconThumbnails.thumbnail(of: Data("not a picture".utf8), pixels: 96) == nil)
+        #expect(IconThumbnails.thumbnail(of: png, pixels: 0) == nil)
     }
 }

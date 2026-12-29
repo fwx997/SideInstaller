@@ -12,11 +12,12 @@ final class SICompanionBridge: NSObject {
     private static weak var apps: SideloadedAppsManager?
     private static weak var sideBySide: SideBySideManager?
     private static weak var jit: JITManager?
+    private static weak var portal: DeveloperPortalManager?
 
     static func bind(pairing: PairingManager, certificates: CertManager,
                      entitlements: EntitlementsManager, location: LocationManager,
                      apps: SideloadedAppsManager, sideBySide: SideBySideManager,
-                     jit: JITManager) {
+                     jit: JITManager, portal: DeveloperPortalManager) {
         self.pairing = pairing
         self.certificates = certificates
         self.entitlements = entitlements
@@ -24,6 +25,7 @@ final class SICompanionBridge: NSObject {
         self.apps = apps
         self.sideBySide = sideBySide
         self.jit = jit
+        self.portal = portal
     }
 
     @objc static func switchBlockReason() -> String? {
@@ -40,7 +42,7 @@ final class SICompanionBridge: NSObject {
         if pairing?.isBusy == true || sideBySide?.isRunning == true || sideBySide?.isCancelling == true || sideBySide?.isImportingIPA == true {
             return "正在配对或安装另一台设备，请完成后再切换。"
         }
-        if certificates?.isBusy == true || entitlements?.isBusy == true {
+        if certificates?.isBusy == true || entitlements?.isBusy == true || portal?.isBusy == true {
             return "正在处理证书或权限，请完成后再切换。"
         }
         if apps?.isWorking == true || apps?.isRefreshing == true {

@@ -17,6 +17,7 @@ mod logging;
 mod p12;
 mod pairing;
 mod pairing_port;
+mod portal;
 mod team;
 mod wireguard;
 
@@ -540,4 +541,20 @@ pub unsafe extern "C" fn si_appid_enable(
     out_error: *mut *mut c_char,
 ) -> i32 {
     entitlements::appid_enable(session, app_id_id, capabilities, out_json, out_error)
+}
+
+/// Ask Apple's developer portal for the team's App IDs, provisioning profiles,
+/// app groups or devices, or change one: `request` is JSON, and so is the
+/// answer in `*out_json`. Blocks.
+///
+/// # Safety
+/// See `portal::portal`.
+#[no_mangle]
+pub unsafe extern "C" fn si_portal(
+    session: *mut CertSession,
+    request: *const c_char,
+    out_json: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    portal::portal(session, request, out_json, out_error)
 }

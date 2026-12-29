@@ -424,6 +424,27 @@ int32_t si_appid_enable(CertSession *session,
                         char **out_json,
                         char **out_error);
 
+// ---------------------------------------------------------------------------
+// Developer portal — App IDs, provisioning profiles, app groups and devices
+// ---------------------------------------------------------------------------
+//
+// Reuses the certificate session, as the entitlements calls do.
+
+// Ask Apple for one of the team's lists, for a profile's file, or to change
+// something. BLOCKS. `request` is a JSON object: "op" names what (app_ids,
+// profiles, groups, devices, add_app_id, delete_app_id, app_groups_of,
+// set_groups, app_profile, profile, delete_profile, add_group, rename_group,
+// delete_group, add_device, rename_device, delete_device), and the rest is what
+// it takes (rust-core/src/portal.rs, `Request`). On success *out_json is a heap
+// JSON object: {"app_ids": [...], "left": n|null}, {"profiles": [...]},
+// {"groups": [...]}, {"devices": [...]}, {"file": base64}, or {} for a change.
+// Free with si_string_free. Returns non-zero on error (*out_error set, in
+// Apple's own words when it's Apple that refused).
+int32_t si_portal(CertSession *session,
+                  const char *request,
+                  char **out_json,
+                  char **out_error);
+
 #ifdef __cplusplus
 }
 #endif
