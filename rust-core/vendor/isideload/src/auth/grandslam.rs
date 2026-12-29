@@ -59,8 +59,7 @@ const RETRY_429_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_
 #[cfg(test)]
 const RETRY_429_DELAYS: [Duration; 2] = [Duration::from_millis(10), Duration::from_millis(10)];
 
-// Open Minis has no device serial to provide. Use the public default from
-// isideload 1.0.2 for sign-in only, never a serial from the paired phone.
+// Use the same Open Minis profile as the registration that produced the data.
 // The application is siboot. Keep its name consistent across the exchange.
 #[cfg(feature = "siboot-client")]
 fn siboot_request(body: &Dictionary, mut headers: HeaderMap) -> (String, HeaderMap) {
@@ -76,7 +75,7 @@ fn siboot_request(body: &Dictionary, mut headers: HeaderMap) -> (String, HeaderM
         return (plist_to_xml_string(body), headers);
     };
     headers.insert("X-Apple-Client-App-Name", HeaderValue::from_static("siboot"));
-    headers.entry("X-Apple-I-SRL-NO").or_insert(HeaderValue::from_static("C02000000000"));
+    crate::anisette::remote_v3::apply_siboot_profile(&mut headers);
     cpd.insert("capp".to_string(), plist::Value::String("siboot".to_string()));
     (plist_to_xml_string(&payload), headers)
 }

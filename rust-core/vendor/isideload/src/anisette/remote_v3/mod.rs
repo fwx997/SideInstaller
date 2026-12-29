@@ -32,6 +32,12 @@ pub const LEGACY_STATE_KEY: &str = "anisette_state";
 /// Which identity each anisette server takes (`Slots`).
 const SLOTS_KEY: &str = "anisette_slots.json";
 
+/// Share the existing Open Minis client profile across registration and login.
+#[cfg(feature = "siboot-client")]
+pub(crate) fn apply_siboot_profile(headers: &mut HeaderMap) {
+    headers.entry("X-Apple-I-SRL-NO").or_insert(HeaderValue::from_static("C02000000000"));
+}
+
 /// What GrandSlam is told the client is when the server's own client info
 /// can't be used: a Windows PC, as iTunes reports it, with akd's user agent.
 ///
@@ -175,6 +181,10 @@ struct Slots {
     /// before SideInstaller 1.6.1 have none.
     #[serde(default)]
     provisioned_as: BTreeMap<String, String>,
+    // Absent in triple.24 and earlier. Keep those slots for saved sessions.
+    #[cfg(feature = "siboot-client")]
+    #[serde(default)]
+    siboot_profile_v1: std::collections::BTreeSet<String>,
 }
 
 impl Slots {
@@ -240,6 +250,11 @@ impl Slots {
     /// provisions a new one, as SideStore's "Reset adi.pb" does once the
     /// client info has changed.
     fn fits(&self, key: &str, client: &str, fresh_mac: bool) -> bool {
+        #[cfg(feature = "siboot-client")]
+        if fresh_mac {
+            return self.siboot_profile_v1.contains(key)
+                && self.provisioned_as.get(key).is_some_and(|c| c.trim() == client.trim());
+        }
         !(fresh_mac && is_current_mac(client))
             || self.provisioned_as.get(key).is_some_and(|c| c.trim() == client.trim())
     }
@@ -479,6 +494,8 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
             .await
             .context("The anisette server refused the identity it just provisioned")?;
         self.store_state(&key, &state)?;
+        #[cfg(feature = "siboot-client")]
+        slots.siboot_profile_v1.insert(key.clone());
         slots.provisioned_as.insert(key.clone(), client);
         self.use_state(&mut slots, &server, key, state)
     }
@@ -633,8 +650,11 @@ impl RemoteV3AnisetteProvider {
         }
     }
 
-    async fn provisioning_headers(state: &AnisetteState) -> Result<HeaderMap, Report> {
+    /// Apple-bound start and finish only. Never forward these to the remote provider.
+    pub async fn provisioning_headers(state: &AnisetteState) -> Result<HeaderMap, Report> {
         let mut headers = HeaderMap::new();
+        #[cfg(feature = "siboot-client")]
+        apply_siboot_profile(&mut headers);
         headers.insert(
             "X-Apple-I-MD-LU",
             HeaderValue::from_str(&hex::encode(state.get_md_lu()))?,

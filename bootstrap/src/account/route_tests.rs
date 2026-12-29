@@ -426,6 +426,54 @@ async fn service_exchange(op: &str) -> (String, plist::Dictionary) {
 }
 
 #[tokio::test]
+async fn provisioning_and_login_share_the_open_minis_profile() {
+    use isideload::anisette::remote_v3::{RemoteV3AnisetteProvider, state::AnisetteState};
+    let state = AnisetteState::new();
+    let headers = RemoteV3AnisetteProvider::provisioning_headers(&state).await.unwrap();
+    let (login, _) = service_exchange("init").await;
+    let serial = headers["X-Apple-I-SRL-NO"].to_str().unwrap().to_ascii_lowercase();
+    assert!(login.contains(&format!("\r\nx-apple-i-srl-no: {serial}\r\n")));
+    assert_eq!(headers.get_all("X-Apple-I-SRL-NO").iter().count(), 1);
+    assert!(headers.contains_key("X-Mme-Device-Id"));
+    assert!(headers.contains_key("X-Apple-I-MD-LU"));
+    assert!(!headers.contains_key("X-Apple-Client-App-Name"));
+}
+
+#[tokio::test]
+async fn old_registrations_stay_available_for_saved_sessions_only() {
+    use isideload::anisette::{AnisetteClientInfo, AnisetteProvider};
+    use isideload::anisette::remote_v3::{RemoteV3AnisetteProvider, state::AnisetteState};
+    use isideload::util::storage::{InMemoryStorage, SideloadingStorage};
+    let url = "http://127.0.0.1:1";
+    for (modern, matches) in [(false, true), (true, false), (true, true)] {
+        let storage = InMemoryStorage::new();
+        let mut slots = serde_json::json!({
+            "servers": { (url): "anisette_state" },
+            "provisioned_as": { "anisette_state": if matches { "Fixture" } else { "Old" } }
+        });
+        if modern {
+            slots["siboot_profile_v1"] = serde_json::json!(["anisette_state"]);
+        }
+        storage.store_data("anisette_slots.json", &serde_json::to_vec(&slots).unwrap()).unwrap();
+        let state = AnisetteState { keychain_identifier: [1; 16], adi_pb: Some(vec![1, 2]) };
+        let mut data = Vec::new();
+        plist::to_writer_xml(&mut data, &state).unwrap();
+        storage.store_data("anisette_state", &data).unwrap();
+        let info = AnisetteClientInfo { client_info: "Fixture".into(), user_agent: "Fixture".into() };
+        let mut provider = RemoteV3AnisetteProvider::new(url, Box::new(storage), "0".into()).unwrap()
+            .with_public_info(reqwest::Client::new(), info);
+        let gs = Arc::new(GrandSlam::without_url_bag(provider.get_client_info().await.unwrap(), false).unwrap());
+        provider.provision(gs.clone(), false).await.unwrap();
+        assert_eq!(provider.state_key(), Some("anisette_state"));
+        provider.require_current_mac_identity();
+        // An empty URL bag stops any new registration before a network request.
+        let result = provider.provision(gs, false).await;
+        assert_eq!(result.is_ok(), modern && matches);
+        assert_eq!(provider.state_key().is_some(), modern && matches);
+    }
+}
+
+#[tokio::test]
 async fn apple_wire_format_keeps_siboot_and_limits_fields_to_sign_in() {
     for op in ["init", "complete", "apptokens", "provision"] {
         let exchange = service_exchange(op);
