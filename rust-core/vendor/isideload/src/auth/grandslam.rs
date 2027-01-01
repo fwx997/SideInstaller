@@ -62,22 +62,27 @@ const RETRY_429_DELAYS: [Duration; 2] = [Duration::from_millis(10), Duration::fr
 // Use the same Open Minis profile as the registration that produced the data.
 // The application is siboot. Keep its name consistent across the exchange.
 #[cfg(feature = "siboot-client")]
-fn siboot_request(body: &Dictionary, mut headers: HeaderMap) -> (String, HeaderMap) {
+fn siboot_request(body: &Dictionary, mut headers: HeaderMap) -> Result<(String, HeaderMap), Report> {
     let operation = body.get("Request").and_then(plist::Value::as_dictionary)
         .and_then(|request| request.get("o")).and_then(plist::Value::as_string);
     if !matches!(operation, Some("init" | "complete" | "apptokens")) {
-        return (plist_to_xml_string(body), headers);
+        return Ok((plist_to_xml_string(body), headers));
     }
     let mut payload = body.clone();
     let Some(cpd) = payload.get_mut("Request").and_then(plist::Value::as_dictionary_mut)
         .and_then(|request| request.get_mut("cpd")).and_then(plist::Value::as_dictionary_mut)
     else {
-        return (plist_to_xml_string(body), headers);
+        return Ok((plist_to_xml_string(body), headers));
     };
     headers.insert("X-Apple-Client-App-Name", HeaderValue::from_static("siboot"));
-    crate::anisette::remote_v3::apply_siboot_profile(&mut headers);
+    // Open Minis sends the identity serial once, in the HTTP header only.
+    let serial = cpd.remove("X-Apple-I-SRL-NO");
+    crate::anisette::remote_v3::apply_siboot_profile(
+        &mut headers,
+        serial.as_ref().and_then(plist::Value::as_string),
+    )?;
     cpd.insert("capp".to_string(), plist::Value::String("siboot".to_string()));
-    (plist_to_xml_string(&payload), headers)
+    Ok((plist_to_xml_string(&payload), headers))
 }
 
 pub struct GrandSlam {
@@ -235,7 +240,7 @@ impl GrandSlam {
     ) -> Result<Dictionary, Report> {
         let headers = additional_headers.unwrap_or_default();
         #[cfg(feature = "siboot-client")]
-        let (payload, headers) = siboot_request(body, headers);
+        let (payload, headers) = siboot_request(body, headers)?;
         #[cfg(not(feature = "siboot-client"))]
         let payload = plist_to_xml_string(body);
         let delays: &[Duration] = if retry_429 { &RETRY_429_DELAYS } else { &[] };
@@ -537,5 +542,42 @@ mod retry_429_tests {
         let (url, seen) = serve(usize::MAX);
         assert!(request(&url, false).is_err());
         assert_eq!(seen.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(all(test, feature = "siboot-client"))]
+mod siboot_profile_tests {
+    use super::siboot_request;
+    use plist::Dictionary;
+    use reqwest::header::{HeaderMap, HeaderValue};
+
+    fn request(serial_number: Option<&str>) -> Dictionary {
+        let mut cpd = Dictionary::new();
+        if let Some(serial_number) = serial_number {
+            cpd.insert("X-Apple-I-SRL-NO".into(), serial_number.into());
+        }
+        let mut request = Dictionary::new();
+        request.insert("o".into(), "init".into());
+        request.insert("cpd".into(), cpd.into());
+        let mut body = Dictionary::new();
+        body.insert("Request".into(), request.into());
+        body
+    }
+
+    #[test]
+    fn request_headers_follow_the_identity_serial_or_omit_it() {
+        let (_, headers) = siboot_request(&request(Some("C02000000000")), HeaderMap::new()).unwrap();
+        assert_eq!(
+            headers.get("X-Apple-I-SRL-NO"),
+            Some(&HeaderValue::from_static("C02000000000"))
+        );
+
+        let mut stale = HeaderMap::new();
+        stale.insert(
+            "X-Apple-I-SRL-NO",
+            HeaderValue::from_static("C02000000000"),
+        );
+        let (_, headers) = siboot_request(&request(None), stale).unwrap();
+        assert!(headers.get("X-Apple-I-SRL-NO").is_none());
     }
 }

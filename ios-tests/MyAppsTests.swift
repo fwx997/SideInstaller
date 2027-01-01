@@ -16,7 +16,7 @@ struct MyAppsTests {
 
     private func job(_ bundleID: String, team: String?) -> RefreshJob {
         RefreshJob(bundleID: bundleID, name: bundleID,
-                   ipa: URL(fileURLWithPath: "/tmp/\(bundleID).ipa"), teamID: team)
+                   ipa: URL(fileURLWithPath: "/tmp/\(bundleID).ipa"), ipaSHA256: "fixture", teamID: team)
     }
 
     @Test("A refresh does SideInstaller's own copy last, and keeps the others in order")

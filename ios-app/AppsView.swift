@@ -117,6 +117,7 @@ struct SideloadedApp: Identifiable, Equatable {
     let name: String
     let version: String?
     let build: String?
+    let facts: BuildFacts
     /// `TEAMID.bundle.id` from the app's signed entitlements. When missing,
     /// profile matching falls back to the bundle ID.
     let applicationIdentifier: String?
@@ -138,6 +139,7 @@ struct SideloadedApp: Identifiable, Equatable {
         self.name = display?.isEmpty == false ? display! : (bundleName?.isEmpty == false ? bundleName! : bundleID)
         self.version = plist["CFBundleShortVersionString"] as? String
         self.build = plist["CFBundleVersion"] as? String
+        self.facts = BuildFacts(plist: plist)
         self.applicationIdentifier = entitlements?["application-identifier"] as? String
     }
 
@@ -329,9 +331,9 @@ enum ProfileMatcher {
 
 /// One app a refresh will act on: what is installed, and the IPA on disk it
 /// will be signed again from.
-struct RefreshJob: Identifiable, Equatable {
+struct RefreshJob: Identifiable, Equatable, Sendable {
 
-    enum State: Equatable {
+    enum State: Equatable, Sendable {
         case pending, working, done
         case failed(String)
     }
@@ -340,11 +342,20 @@ struct RefreshJob: Identifiable, Equatable {
     let bundleID: String
     let name: String
     let ipa: URL
+    let ipaSHA256: String
     /// Team ID the app is currently signed under (from its current profile).
     let teamID: String?
     var state: State = .pending
 
     var id: String { bundleID }
+
+    func currentMatch(in jobs: [RefreshJob]) -> RefreshJob? {
+        jobs.first { $0.bundleID == bundleID && $0.teamID == teamID && $0.ipaSHA256 == ipaSHA256 }
+    }
+
+    func isCurrent(in jobs: [RefreshJob]) -> Bool {
+        currentMatch(in: jobs) != nil
+    }
 }
 
 // MARK: - Manager
@@ -479,6 +490,7 @@ final class SideloadedAppsManager: ObservableObject {
         if !onDevice.isEmpty {
             InstalledAppsLedger.keep(onDevice)
             SourceReleaseLedger.keep(onDevice)
+            InstalledBuildLedger.keep(onDevice)
         }
         recorded = InstalledAppsLedger.installed()
         await rebuildRefreshable()
@@ -502,7 +514,7 @@ final class SideloadedAppsManager: ObservableObject {
             lastError = ErrorHelp.explained(L("An install is already running. Wait for it to finish, then refresh."))
             return
         }
-        startRefresh(selected, showsFailure: true)
+        startRefresh(selected, showsFailure: true, reloadInventory: true)
     }
 
     // MARK: - My apps
@@ -562,7 +574,8 @@ final class SideloadedAppsManager: ObservableObject {
     /// SideInstaller's own copy last (`ownCopyLast`). A run that can't start
     /// says why in a popup when `showsFailure` is set.
     @discardableResult
-    private func startRefresh(_ selected: [RefreshJob], showsFailure: Bool) -> Task<RefreshOutcome, Never> {
+    private func startRefresh(_ selected: [RefreshJob], showsFailure: Bool,
+                              reloadInventory: Bool = false) -> Task<RefreshOutcome, Never> {
         let own = Engine.companionHostBundle?.bundleIdentifier ?? Bundle.main.bundleIdentifier
         jobs = Self.ownCopyLast(selected, own: own)
         isRefreshing = true
@@ -582,7 +595,9 @@ final class SideloadedAppsManager: ObservableObject {
             // The action and its cleanup both retain the shared device lease.
             do {
                 companionLease = try CompanionOperationLease.acquire()
-                return try await MobileDataMode.shared.run(.refresh) { try await performRefresh() }
+                return try await MobileDataMode.shared.run(.refresh) {
+                    try await performRefresh(reloadInventory: reloadInventory)
+                }
             } catch is CancellationError {
                 engine.log("Refresh all: stopped before it began.")
                 jobs = []
@@ -599,14 +614,22 @@ final class SideloadedAppsManager: ObservableObject {
         return task
     }
 
-    private func performRefresh() async throws -> RefreshOutcome {
+    private func performRefresh(reloadInventory: Bool) async throws -> RefreshOutcome {
+        // Shortcuts just loaded the device. A selection from the page may be stale.
+        if reloadInventory { try await performLoad() }
+        guard jobs.contains(where: { $0.isCurrent(in: refreshable) }) else {
+            throw EngineError.message(L("Nothing was refreshed."))
+        }
         try await engine.prepareRefresh()
         var refreshed = 0
         for index in jobs.indices {
             // Cancellation is checked between apps; signing and installing
             // can't be interrupted midway.
             if Task.isCancelled { break }
-            let job = jobs[index]
+            guard let job = jobs[index].currentMatch(in: refreshable) else {
+                jobs[index].state = .failed(L("Nothing was refreshed."))
+                continue
+            }
             // Skip apps signed by a different team: the new bundle ID would
             // install a second copy instead of replacing the app.
             if let team = engine.signingTeamID, let installed = job.teamID, installed != team {
@@ -617,7 +640,7 @@ final class SideloadedAppsManager: ObservableObject {
             jobs[index].state = .working
             refreshStatus = L("Refreshing %@", job.name)
             do {
-                try await engine.refreshInstalledApp(named: job.name, ipaPath: job.ipa.path)
+                try await engine.refreshInstalledApp(job)
                 SourceReleaseLedger.recordInstall(job.bundleID, from: job.ipa)
                 jobs[index].state = .done
                 refreshed += 1
@@ -720,10 +743,11 @@ final class SideloadedAppsManager: ObservableObject {
     private func rebuildRefreshable() async {
         let installed = entries.map {
             InstalledRef(bundleID: $0.app.bundleID, name: $0.app.name,
-                         teamID: $0.current?.teamIdentifier)
+                         teamID: $0.current?.teamIdentifier, facts: $0.app.facts)
         }
+        let records = InstalledBuildLedger.all()
         let matched = await Task.detached(priority: .userInitiated) {
-            SideloadedAppsManager.pair(installed, with: IPALibrary.installable())
+            SideloadedAppsManager.pair(installed, records: records, with: IPALibrary.installable())
         }.value
         refreshable = matched
         unrefreshable = max(0, entries.count - matched.count)
@@ -736,21 +760,37 @@ final class SideloadedAppsManager: ObservableObject {
         let bundleID: String
         let name: String
         let teamID: String?
+        let facts: BuildFacts
     }
 
     /// One job per installed app that an IPA on disk would reinstall, in the
     /// page's own order.
     private nonisolated static func pair(
         _ installed: [InstalledRef],
+        records: [String: InstalledBuild],
         with library: [(entry: IPALibrary.Entry, info: IPALibrary.AppInfo)]
     ) -> [RefreshJob] {
         installed.compactMap { app in
-            guard let match = library.first(where: {
+            let record = records[app.bundleID]
+            let matching = library.filter {
                 ProfileMatcher.installed(app.bundleID, isBuiltFrom: $0.info.bundleID,
                                          teamID: app.teamID)
-            }) else { return nil }
+            }
+            let plausible = matching.filter { candidate in
+                if let record, record.ipa != nil, record.facts.agrees(with: app.facts) {
+                    return candidate.info.facts.agrees(with: app.facts)
+                }
+                return candidate.info.facts.matches(app.facts)
+            }
+            let candidates = plausible.map {
+                RefreshIPA.Candidate(url: $0.entry.url, content: IPALibrary.contentID(of: $0.entry.url),
+                                     facts: $0.info.facts)
+            }
+            guard let chosen = RefreshIPA.pick(for: app.facts, installedAs: record,
+                                               from: candidates),
+                  let digest = candidates.first(where: { $0.url == chosen })?.content else { return nil }
             return RefreshJob(bundleID: app.bundleID, name: app.name,
-                              ipa: match.entry.url, teamID: app.teamID)
+                              ipa: chosen, ipaSHA256: digest, teamID: app.teamID)
         }
     }
 }

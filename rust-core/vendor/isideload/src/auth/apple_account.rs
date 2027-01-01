@@ -39,6 +39,15 @@ pub const PHONE_CODE_REFUSED: &str =
 /// code to the trusted devices, and the code is asked for anyway.
 pub const DEVICE_CODE_UNCONFIRMED: &str = "Apple didn't confirm sending a code to your Apple devices. If one arrived, enter it; if not, try another way.";
 
+const MAX_IDENTITIES: usize = 20;
+
+fn identity_refused(response: &Dictionary) -> bool {
+    let status = response.get_dict("Status").unwrap_or(response);
+    status
+        .get_signed_integer("ec")
+        .is_ok_and(|code| code == -29004)
+}
+
 /// Identify the calling app only during the sign-in exchange.
 fn app_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
@@ -927,16 +936,8 @@ impl AppleAccount {
         &mut self,
         read_password: impl FnOnce() -> Option<&'a str>,
     ) -> Result<LoginState, Report> {
-        let anisette_data = self
-            .anisette_generator
-            .get_anisette_data(self.grandslam_client.clone())
-            .await
-            .context("Failed to get anisette data for login")?;
-
         let gs_service_url = self.grandslam_client.get_url("gsService")?;
         debug!("GrandSlam service URL: {}", gs_service_url);
-
-        let mut cpd = anisette_data.get_client_provided_data();
 
         let srp_client = srp::Client::<G2048, Sha256>::new_with_options(false);
         let a: Vec<u8> = (0..32).map(|_| rand::random::<u8>()).collect();
@@ -961,33 +962,59 @@ impl AppleAccount {
             })
         };
 
-        debug!("Sending initial login request");
-
-        let mut response = self
-            .grandslam_client
-            .plist_request(&gs_service_url, &init_request(&cpd), Some(app_headers()), true)
-            .await
-            .context("Failed to send initial login request")?;
-
-        // Anisette servers on Apple's Windows ADI library (ani.jkcoxson.com,
-        // win.ani.sidestore.io) get this at the first sign-in of a machine
-        // (the macOS-ADI ones haven't, 2026-10-16):
-        // hsc 434, -22421 "This action could not be completed. Try again.", with
-        // resync data for the ADI library. Once the server has applied it, the
-        // same request goes through, and later sign-ins need no resync.
-        if let Some(sim) = Self::resync_sim(&response) {
-            info!("GrandSlam asked for an anisette resync (hsc 434); retrying");
-            cpd = self
+        let mut identities = 1;
+        let (response, cpd) = loop {
+            let anisette_data = self
                 .anisette_generator
-                .resync(&sim)
+                .get_anisette_data(self.grandslam_client.clone())
                 .await
-                .context("Anisette resync failed")?
-                .get_client_provided_data();
-            response = self
+                .context("Failed to get anisette data for login")?;
+            let mut cpd = anisette_data.get_client_provided_data();
+
+            debug!("Sending initial login request");
+
+            let mut response = self
                 .grandslam_client
                 .plist_request(&gs_service_url, &init_request(&cpd), Some(app_headers()), true)
                 .await
-                .context("Failed to send initial login request after the anisette resync")?;
+                .context("Failed to send initial login request")?;
+
+            // Anisette servers on Apple's Windows ADI library (ani.jkcoxson.com,
+            // win.ani.sidestore.io) get this at the first sign-in of a machine
+            // (the macOS-ADI ones haven't, 2026-10-16):
+            // hsc 434, -22421 "This action could not be completed. Try again.", with
+            // resync data for the ADI library. Once the server has applied it, the
+            // same request goes through, and later sign-ins need no resync.
+            if let Some(sim) = Self::resync_sim(&response) {
+                info!("GrandSlam asked for an anisette resync (hsc 434); retrying");
+                cpd = self
+                    .anisette_generator
+                    .resync(&sim)
+                    .await
+                    .context("Anisette resync failed")?
+                    .get_client_provided_data();
+                response = self
+                    .grandslam_client
+                    .plist_request(&gs_service_url, &init_request(&cpd), Some(app_headers()), true)
+                    .await
+                    .context("Failed to send initial login request after the anisette resync")?;
+            }
+
+            if identity_refused(&response)
+                && self.anisette_generator.refuse_identity().await
+                && identities < MAX_IDENTITIES
+            {
+                identities += 1;
+                info!(
+                    "Apple refused this anisette identity (-29004); trying another ({identities} of {MAX_IDENTITIES})"
+                );
+                continue;
+            }
+            break (response, cpd);
+        };
+
+        if !identity_refused(&response) {
+            self.anisette_generator.accept_identity().await;
         }
 
         let response = response
@@ -1577,6 +1604,17 @@ mod state_after_proof_tests {
             assert!(AppleAccount::resync_sim(&reply).is_none());
             assert!(reply.check_grandslam_error().is_err());
         }
+    }
+
+    #[test]
+    fn identity_refusal_is_only_the_pre_password_error() {
+        let mut denied = status(433, None);
+        denied.insert("ec".into(), (-29004).into());
+        assert!(super::identity_refused(&response(denied)));
+        assert!(!super::identity_refused(&response(status(433, None))));
+        let mut wrong_password = status(433, None);
+        wrong_password.insert("ec".into(), (-20970).into());
+        assert!(!super::identity_refused(&response(wrong_password)));
     }
 
     #[test]

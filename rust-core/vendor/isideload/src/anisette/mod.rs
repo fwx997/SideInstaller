@@ -24,6 +24,7 @@ pub struct AnisetteData {
     _device_description: String,
     device_unique_identifier: String,
     _local_user_id: String,
+    serial_number: Option<String>,
     generated_at: SystemTime,
 }
 
@@ -32,7 +33,7 @@ impl AnisetteData {
     pub fn get_headers(&self) -> HashMap<String, String> {
         //let dt: DateTime<Utc> = Utc::now().round_subsecs(0);
 
-        HashMap::from_iter([
+        let mut headers = HashMap::from_iter([
             // (
             //     "X-Apple-I-Client-Time".to_string(),
             //     dt.format("%+").to_string().replace("+00:00", "Z"),
@@ -52,7 +53,11 @@ impl AnisetteData {
             //     "X-Mme-Client-Info".to_string(),
             //     self.device_description.clone(),
             // ),
-        ])
+        ]);
+        if let Some(serial_number) = &self.serial_number {
+            headers.insert("X-Apple-I-SRL-NO".to_string(), serial_number.clone());
+        }
+        headers
     }
 
     pub fn get_header_map(&self) -> Result<HeaderMap, Report> {
@@ -98,6 +103,7 @@ impl AnisetteData {
             _device_description: "<test>".into(),
             device_unique_identifier: "device-id".into(),
             _local_user_id: "local-user".into(),
+            serial_number: None,
             generated_at: SystemTime::now(),
         }
     }
@@ -139,6 +145,15 @@ pub trait AnisetteProvider {
     /// reports when that is a current Mac (`remote_v3`'s `Slots::fits`). For a
     /// full sign-in; a saved token stays with the identity it was issued to.
     fn require_current_mac_identity(&mut self) {}
+
+    /// Apple refused the identity in use itself (GrandSlam -29004). Returns
+    /// whether another identity can be tried.
+    fn refuse_identity(&mut self) -> bool {
+        false
+    }
+
+    /// The identity passed Apple's initial login check and should be kept.
+    fn accept_identity(&mut self) {}
 
     /// Picks the identity to use, provisioning one if needed. `rejected` says
     /// the server has just refused the identity in use as not provisioned.
@@ -256,5 +271,17 @@ impl AnisetteDataGenerator {
     pub async fn require_current_mac_identity(&mut self) {
         self.provider.write().await.require_current_mac_identity();
         self.data = None;
+    }
+
+    /// Drop the cached data from a refused identity and ask the provider to
+    /// select another identity for the next request.
+    pub async fn refuse_identity(&mut self) -> bool {
+        self.data = None;
+        self.provider.write().await.refuse_identity()
+    }
+
+    /// Stop treating the newly provisioned identity as untested.
+    pub async fn accept_identity(&mut self) {
+        self.provider.write().await.accept_identity();
     }
 }

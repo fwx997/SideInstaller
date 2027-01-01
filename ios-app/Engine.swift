@@ -2341,10 +2341,12 @@ final class Engine {
         // replaces the app, before anything after the install runs (#194).
         let installed = signedAppBundleID()
         let ipa = downloadedIPAPath.map { URL(fileURLWithPath: $0) }
+        let build = await Self.installedBuild(signedAt: bundle, from: ipa)
         let replacesItself = installed != nil && installed == Bundle.main.bundleIdentifier
         if replacesItself, let installed {
             InstalledAppsLedger.record(installed, flush: true)
             SourceReleaseLedger.recordInstall(installed, from: ipa, flush: true)
+            InstalledBuildLedger.record(installed, build, flush: true)
         }
         do {
             // iOS drops the idle tunnel during sign-in and signing, and
@@ -2367,8 +2369,16 @@ final class Engine {
         if !replacesItself, let installed {
             InstalledAppsLedger.record(installed)
             SourceReleaseLedger.recordInstall(installed, from: ipa)
+            InstalledBuildLedger.record(installed, build)
         }
         setStep(.install, .done)
+    }
+
+    private static func installedBuild(signedAt bundle: String, from ipa: URL?) async -> InstalledBuild {
+        await Task.detached(priority: .userInitiated) {
+            InstalledBuild(ipa: ipa.flatMap { IPALibrary.contentID(of: $0) },
+                           facts: BuildFacts(plist: bundlePlist(at: bundle) ?? [:]))
+        }.value
     }
 
     /// Starts copying the files signing won't change from the downloaded IPA
@@ -2772,7 +2782,7 @@ final class Engine {
     }
 
     private func sideStoreExecutable(inBundle bundlePath: String) -> String? {
-        guard let plist = bundlePlist(at: bundlePath),
+        guard let plist = Self.bundlePlist(at: bundlePath),
               let id = plist["CFBundleIdentifier"] as? String,
               id.hasPrefix("com.SideStore.SideStore"),
               let name = plist["CFBundleExecutable"] as? String
@@ -3275,12 +3285,12 @@ final class Engine {
 
     private func signedAppPlist() -> [String: Any]? {
         guard let app = signedAppPath else { return nil }
-        return bundlePlist(at: app)
+        return Self.bundlePlist(at: app)
     }
 
     /// Read the Info.plist of any bundle directory, not just the signed .app —
     /// LiveContainer carries SideStore as a nested framework with its own.
-    private func bundlePlist(at bundlePath: String) -> [String: Any]? {
+    private nonisolated static func bundlePlist(at bundlePath: String) -> [String: Any]? {
         let plistPath = (bundlePath as NSString).appendingPathComponent("Info.plist")
         guard let data = FileManager.default.contents(atPath: plistPath),
               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
@@ -3911,24 +3921,27 @@ final class Engine {
         try await signIn(updatingChecklist: false, purpose: .refresh)
     }
 
-    /// Re-signs `ipaPath` (issuing a new provisioning profile) and installs it
+    /// Re-signs the verified IPA with a new provisioning profile and installs it
     /// over the existing copy. Bundle ID, team and certificate are unchanged, so
     /// installd treats it as an upgrade and app data is kept.
     @MainActor
-    func refreshInstalledApp(named name: String, ipaPath: String) async throws {
+    func refreshInstalledApp(_ job: RefreshJob) async throws {
+        let name = job.name
         guard let session = signSession else { throw EngineError.message(L("Not signed in.")) }
         let udid = deviceUDID ?? ""
         let device = deviceName ?? ""
-        log("=== Refreshing \(name) from \((ipaPath as NSString).lastPathComponent) ===")
+        log("=== Refreshing \(name) from \(job.ipa.lastPathComponent) ===")
         let path = pairingFilePath ?? PairingController.pairingFilePath()
         // The app before this one may have needed Airplane Mode again.
         try await MobileDataMode.shared.requireInternet(.signing)
         let signed: String
         do {
             signed = try await onSignQueue {
-                try self.performSign(session: session, ipa: ipaPath, udid: udid, deviceName: device,
-                                     pairingFilePath: path,
-                                     forMadeira: Self.isMadeira(ipaPath: ipaPath))
+                try IPALibrary.withVerifiedRefreshIPA(from: job.ipa, expected: job.ipaSHA256) { snapshot in
+                    try self.performSign(session: session, ipa: snapshot.path, udid: udid, deviceName: device,
+                                         pairingFilePath: path,
+                                         forMadeira: Self.isMadeira(ipaPath: snapshot.path))
+                }
             }
         } catch EngineError.certExists {
             // Don't set `certConflict`: its retry button starts a full install
@@ -3937,6 +3950,11 @@ final class Engine {
         }
         defer { Self.discardSignedBundle(at: signed) }
         try Self.validateCompanionInstall(at: signed)
+        guard let plist = Self.bundlePlist(at: signed),
+              plist["CFBundleIdentifier"] as? String == job.bundleID else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let build = InstalledBuild(ipa: job.ipaSHA256, facts: BuildFacts(plist: plist))
         installProgress = 0
         let ip = deviceHost
         // iOS may drop the tunnel during signing and `isConnected` doesn't
@@ -3946,6 +3964,7 @@ final class Engine {
             guard self.connection.isConnected else { throw EngineError.message(L("Device link dropped — reconnect.")) }
             try self.connection.installSignedApp(bundlePath: signed)
         }
+        InstalledBuildLedger.record(job.bundleID, build)
         installProgress = 1
         log("\(name) refreshed — its seven days start again now.")
     }

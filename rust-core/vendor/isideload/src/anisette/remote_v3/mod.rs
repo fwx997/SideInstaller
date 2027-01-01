@@ -2,7 +2,7 @@
 // another AltStore-family app (SideInstaller's Account.sideconf seeding).
 pub mod state;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,7 +18,7 @@ use tracing::{debug, info, warn};
 use crate::SideloadError;
 use crate::anisette::remote_v3::state::AnisetteState;
 use crate::anisette::{AnisetteClientInfo, AnisetteData, AnisetteProvider, is_not_provisioned};
-use crate::auth::grandslam::GrandSlam;
+use crate::auth::grandslam::{GrandSlam, GrandSlamErrorChecker};
 use crate::util::plist::PlistDataExtract;
 use crate::util::storage::{SideloadingStorage, new_storage};
 use futures_util::{SinkExt, StreamExt};
@@ -32,10 +32,20 @@ pub const LEGACY_STATE_KEY: &str = "anisette_state";
 /// Which identity each anisette server takes (`Slots`).
 const SLOTS_KEY: &str = "anisette_slots.json";
 
-/// Share the existing Open Minis client profile across registration and login.
-#[cfg(feature = "siboot-client")]
-pub(crate) fn apply_siboot_profile(headers: &mut HeaderMap) {
-    headers.entry("X-Apple-I-SRL-NO").or_insert(HeaderValue::from_static("C02000000000"));
+/// Share the serial stored with an identity across registration and login.
+pub(crate) fn apply_siboot_profile(
+    headers: &mut HeaderMap,
+    serial_number: Option<&str>,
+) -> Result<(), Report> {
+    if let Some(serial_number) = serial_number {
+        headers.insert(
+            "X-Apple-I-SRL-NO",
+            HeaderValue::from_str(serial_number)?,
+        );
+    } else {
+        headers.remove("X-Apple-I-SRL-NO");
+    }
+    Ok(())
 }
 
 /// What GrandSlam is told the client is when the server's own client info
@@ -87,6 +97,19 @@ const AKD_USER_AGENT: &str = "akd/1.0 CFNetwork/808.1.4";
 pub const CURRENT_MAC_CLIENT_INFO: &str =
     "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
 const CURRENT_MAC_USER_AGENT: &str = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)";
+
+/// A new identity is provisioned with and signs in using the same serial.
+pub const PROVISIONING_SERIAL: &str = "C02000000000";
+const SERIAL_TRIES: usize = 2;
+
+fn refused_by_apple(report: &Report) -> bool {
+    report.iter_reports().any(|cause| {
+        matches!(
+            cause.downcast_current_context::<SideloadError>(),
+            Some(SideloadError::AuthWithMessage(-29004, _))
+        )
+    })
+}
 
 /// Device and OS of the stock client info of anisette-v3-server and of
 /// AltServer/omnisette. Servers hand these out whatever library they run, and
@@ -181,6 +204,9 @@ struct Slots {
     /// before SideInstaller 1.6.1 have none.
     #[serde(default)]
     provisioned_as: BTreeMap<String, String>,
+    /// Identities Apple refused at the first sign-in request.
+    #[serde(default)]
+    refused: BTreeSet<String>,
     // Absent in triple.24 and earlier. Keep those slots for saved sessions.
     #[cfg(feature = "siboot-client")]
     #[serde(default)]
@@ -212,7 +238,7 @@ impl Slots {
         if !out.iter().any(|k| k == LEGACY_STATE_KEY) {
             out.push(LEGACY_STATE_KEY.to_string());
         }
-        out.retain(|k| !skip.contains(k));
+        out.retain(|k| !skip.contains(k) && !self.refused.contains(k));
         out
     }
 
@@ -236,6 +262,15 @@ impl Slots {
         self.used.insert(key.to_string(), now);
     }
 
+    fn remove(&mut self, key: &str) {
+        self.servers.retain(|_, assigned| assigned != key);
+        self.used.remove(key);
+        self.provisioned_as.remove(key);
+        self.refused.remove(key);
+        #[cfg(feature = "siboot-client")]
+        self.siboot_profile_v1.remove(key);
+    }
+
     /// Whether the identity `key` can sign in reporting `client`. With
     /// `fresh_mac` (a full sign-in, see
     /// `RemoteV3AnisetteProvider::require_current_mac_identity`) and `client`
@@ -250,6 +285,12 @@ impl Slots {
     /// provisions a new one, as SideStore's "Reset adi.pb" does once the
     /// client info has changed.
     fn fits(&self, key: &str, client: &str, fresh_mac: bool) -> bool {
+        if !fresh_mac {
+            return true;
+        }
+        if self.refused.contains(key) {
+            return false;
+        }
         #[cfg(feature = "siboot-client")]
         if fresh_mac {
             return self.siboot_profile_v1.contains(key)
@@ -289,6 +330,10 @@ pub struct RemoteV3AnisetteProvider {
     android_adi: Mutex<Option<bool>>,
     /// Set by `require_current_mac_identity`; see `Slots::fits`.
     fresh_mac: bool,
+    /// A new identity not yet accepted by a full sign-in.
+    made: Option<String>,
+    /// Serial-bearing identities Apple refused in this sign-in.
+    serial_refusals: usize,
 }
 
 impl RemoteV3AnisetteProvider {
@@ -315,6 +360,8 @@ impl RemoteV3AnisetteProvider {
             client_info: Mutex::new(None),
             android_adi: Mutex::new(None),
             fresh_mac: false,
+            made: None,
+            serial_refusals: 0,
         })
     }
 
@@ -421,6 +468,39 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
         }
     }
 
+    fn refuse_identity(&mut self) -> bool {
+        if self
+            .state
+            .take()
+            .is_some_and(|state| state.serial_number.is_some())
+        {
+            self.serial_refusals += 1;
+        }
+        let Some(key) = self.state_key.take() else {
+            return false;
+        };
+        let mut slots = Slots::load(self.storage.as_ref());
+        if self.made.as_ref() == Some(&key) {
+            self.made = None;
+            slots.remove(&key);
+            if let Err(error) = self.storage.delete(&key) {
+                warn!("Couldn't delete the new anisette identity Apple refused: {error}");
+                slots.refused.insert(key);
+            }
+        } else {
+            slots.refused.insert(key);
+        }
+        if let Err(error) = slots.save(self.storage.as_ref()) {
+            warn!("Couldn't save that Apple refused an anisette identity: {error}");
+            return false;
+        }
+        true
+    }
+
+    fn accept_identity(&mut self) {
+        self.made = None;
+    }
+
     fn needs_provisioning(&self) -> Result<bool, Report> {
         Ok(self.state.as_ref().is_none_or(|state| !state.is_provisioned()))
     }
@@ -483,11 +563,25 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
         }
 
         let key = slots.new_key(|k| self.load_state(k).is_some());
-        info!("Provisioning a new anisette identity ({key}) with this server");
-        let mut state = AnisetteState::new();
-        Self::provision_state(&mut state, gs, &self.url)
-            .await
-            .context("Failed to provision")?;
+        let mut state = self.new_state();
+        info!(
+            "Provisioning a new anisette identity ({key}) with this server{}",
+            if state.serial_number.is_some() {
+                ""
+            } else {
+                ", without a serial number"
+            }
+        );
+        let mut provisioned = Self::provision_state(&mut state, gs.clone(), &self.url).await;
+        if self.configured_serial_number().is_none()
+            && state.serial_number.is_some()
+            && provisioned.as_ref().is_err_and(refused_by_apple)
+        {
+            self.serial_refusals += 1;
+            state = self.new_state_without_serial();
+            provisioned = Self::provision_state(&mut state, gs, &self.url).await;
+        }
+        provisioned.context("Failed to provision")?;
         // Checked before it's kept, so a server that can't use what it
         // provisioned doesn't leave identities behind.
         self.fetch_headers_for(&state, None)
@@ -497,6 +591,8 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
         #[cfg(feature = "siboot-client")]
         slots.siboot_profile_v1.insert(key.clone());
         slots.provisioned_as.insert(key.clone(), client);
+        slots.refused.remove(&key);
+        self.made = Some(key.clone());
         self.use_state(&mut slots, &server, key, state)
     }
 }
@@ -546,6 +642,35 @@ impl RemoteV3AnisetteProvider {
         self.state = Some(state);
         self.state_key = Some(key);
         Ok(())
+    }
+
+    fn configured_serial_number(&self) -> Option<&str> {
+        let serial_number = self.serial_number.trim();
+        if serial_number.is_empty() || serial_number == "0" {
+            None
+        } else {
+            Some(serial_number)
+        }
+    }
+
+    fn new_state(&self) -> AnisetteState {
+        let serial_number = self
+            .configured_serial_number()
+            .map(str::to_string)
+            .or_else(|| {
+                (self.serial_refusals < SERIAL_TRIES).then(|| PROVISIONING_SERIAL.to_string())
+            });
+        AnisetteState {
+            serial_number,
+            ..AnisetteState::new()
+        }
+    }
+
+    fn new_state_without_serial(&self) -> AnisetteState {
+        AnisetteState {
+            serial_number: None,
+            ..AnisetteState::new()
+        }
     }
 
     /// Headers from `/v3/get_headers` for the identity in use.
@@ -626,6 +751,7 @@ impl RemoteV3AnisetteProvider {
                     _device_description: client_info.client_info.clone(),
                     device_unique_identifier: state.get_device_id(),
                     _local_user_id: hex::encode(state.get_md_lu()),
+                    serial_number: state.serial_number.clone(),
                     generated_at: SystemTime::now(),
                 };
 
@@ -653,8 +779,7 @@ impl RemoteV3AnisetteProvider {
     /// Apple-bound start and finish only. Never forward these to the remote provider.
     pub async fn provisioning_headers(state: &AnisetteState) -> Result<HeaderMap, Report> {
         let mut headers = HeaderMap::new();
-        #[cfg(feature = "siboot-client")]
-        apply_siboot_profile(&mut headers);
+        apply_siboot_profile(&mut headers, state.serial_number.as_deref())?;
         headers.insert(
             "X-Apple-I-MD-LU",
             HeaderValue::from_str(&hex::encode(state.get_md_lu()))?,
@@ -747,7 +872,9 @@ impl RemoteV3AnisetteProvider {
                             false,
                         )
                         .await
-                        .context("Failed to send start provisioning request")?;
+                        .context("Failed to send start provisioning request")?
+                        .check_grandslam_error()
+                        .context("Apple rejected the start provisioning request")?;
 
                     let spim = response
                         .get_str("spim")
@@ -780,7 +907,9 @@ impl RemoteV3AnisetteProvider {
                             false,
                         )
                         .await
-                        .context("Failed to send end provisioning request")?;
+                        .context("Failed to send end provisioning request")?
+                        .check_grandslam_error()
+                        .context("Apple rejected the end provisioning request")?;
 
                     ws_stream
                         .send(Message::Text(
@@ -989,6 +1118,7 @@ mod tests {
         let slots: Slots = serde_json::from_str(old).unwrap();
         assert_eq!(slots.servers["https://a"], LEGACY_STATE_KEY);
         assert!(slots.provisioned_as.is_empty());
+        assert!(slots.refused.is_empty());
     }
 
     #[test]
@@ -1014,6 +1144,109 @@ mod tests {
             slots.candidates(&["anisette_state_3".to_string()]),
             ["anisette_state_2", LEGACY_STATE_KEY]
         );
+    }
+
+    #[test]
+    fn new_identities_keep_the_serial_used_for_provisioning() {
+        let storage = Shared(Arc::new(InMemoryStorage::new()));
+        let mut provider =
+            RemoteV3AnisetteProvider::new("http://127.0.0.1", Box::new(storage.clone()), "0".into())
+                .unwrap();
+        let state = provider.new_state();
+        assert_eq!(state.serial_number.as_deref(), Some(PROVISIONING_SERIAL));
+
+        let data = AnisetteData {
+            machine_id: "machine".into(),
+            one_time_password: "otp".into(),
+            routing_info: "1".into(),
+            _device_description: "test".into(),
+            device_unique_identifier: "device".into(),
+            _local_user_id: "user".into(),
+            serial_number: state.serial_number.clone(),
+            generated_at: SystemTime::now(),
+        };
+        assert_eq!(
+            data.get_headers().get("X-Apple-I-SRL-NO").map(String::as_str),
+            Some(PROVISIONING_SERIAL)
+        );
+
+        provider.serial_refusals = SERIAL_TRIES;
+        assert!(provider.new_state().serial_number.is_none());
+        provider.serial_refusals = 1;
+        assert!(provider.new_state_without_serial().serial_number.is_none());
+        assert_eq!(provider.new_state().serial_number.as_deref(), Some(PROVISIONING_SERIAL));
+        provider = provider.set_serial_number("MANUAL".into());
+        assert_eq!(provider.new_state().serial_number.as_deref(), Some("MANUAL"));
+    }
+
+    #[test]
+    fn provisioning_fallback_only_handles_apple_identity_refusals() {
+        let identity_refusal: Report = report!(SideloadError::AuthWithMessage(
+            -29004,
+            "identity refused".to_string()
+        ))
+        .into();
+        let account_error: Report = report!(SideloadError::AuthWithMessage(
+            -20970,
+            "account error".to_string()
+        ))
+        .into();
+        assert!(refused_by_apple(&identity_refusal));
+        assert!(!refused_by_apple(&account_error));
+        assert!(!refused_by_apple(&report!("temporary remote server error")));
+    }
+
+    #[test]
+    fn refused_identities_are_skipped_for_full_sign_ins_but_kept_for_tokens() {
+        let mut slots = Slots::default();
+        slots.refused.insert(LEGACY_STATE_KEY.into());
+        slots.used.insert(LEGACY_STATE_KEY.into(), 1);
+        assert!(slots.candidates(&[]).is_empty());
+        assert!(!slots.fits(LEGACY_STATE_KEY, CURRENT_MAC_CLIENT_INFO, true));
+        assert!(slots.fits(LEGACY_STATE_KEY, CURRENT_MAC_CLIENT_INFO, false));
+    }
+
+    #[test]
+    fn a_new_refused_identity_is_deleted_and_an_existing_one_is_retained() {
+        let storage = Shared(Arc::new(InMemoryStorage::new()));
+        let url = "http://127.0.0.1:12345";
+        let mut provider =
+            RemoteV3AnisetteProvider::new(url, Box::new(storage.clone()), "0".into()).unwrap();
+        let state = AnisetteState {
+            keychain_identifier: [7; 16],
+            adi_pb: Some(vec![7, 1, 2, 3]),
+            serial_number: Some(PROVISIONING_SERIAL.into()),
+        };
+        provider.store_state(LEGACY_STATE_KEY, &state).unwrap();
+        let mut slots = Slots::default();
+        slots.assign(&server_key(url), LEGACY_STATE_KEY);
+        slots.provisioned_as
+            .insert(LEGACY_STATE_KEY.into(), CURRENT_MAC_CLIENT_INFO.into());
+        slots.save(&storage).unwrap();
+        provider.state = Some(state.clone());
+        provider.state_key = Some(LEGACY_STATE_KEY.into());
+        provider.made = Some(LEGACY_STATE_KEY.into());
+
+        assert!(provider.refuse_identity());
+        assert_eq!(provider.serial_refusals, 1);
+        assert!(provider.load_state(LEGACY_STATE_KEY).is_none());
+        assert!(Slots::load(&storage).refused.is_empty());
+
+        provider.store_state(LEGACY_STATE_KEY, &state).unwrap();
+        let mut slots = Slots::default();
+        slots.assign(&server_key(url), LEGACY_STATE_KEY);
+        slots.provisioned_as
+            .insert(LEGACY_STATE_KEY.into(), CURRENT_MAC_CLIENT_INFO.into());
+        slots.save(&storage).unwrap();
+        provider.state = Some(state);
+        provider.state_key = Some(LEGACY_STATE_KEY.into());
+        provider.made = Some(LEGACY_STATE_KEY.into());
+        provider.accept_identity();
+        assert!(provider.made.is_none());
+
+        assert!(provider.refuse_identity());
+        assert!(provider.load_state(LEGACY_STATE_KEY).is_some());
+        assert!(Slots::load(&storage).refused.contains(LEGACY_STATE_KEY));
     }
 
     /// An anisette server whose ADI library takes identities whose `adi_pb`
@@ -1124,6 +1357,7 @@ mod tests {
         let state = AnisetteState {
             keychain_identifier: [family; 16],
             adi_pb: Some(vec![family, 1, 2, 3]),
+            serial_number: None,
         };
         let mut writer = std::io::BufWriter::new(Vec::new());
         plist::to_writer_xml(&mut writer, &state).unwrap();

@@ -406,7 +406,7 @@ async fn read_plist(listener: TcpListener) -> (String, plist::Dictionary) {
     (head, plist::from_bytes(&data).unwrap())
 }
 
-async fn service_exchange(op: &str) -> (String, plist::Dictionary) {
+async fn service_exchange(op: &str, serial: Option<&str>) -> (String, plist::Dictionary) {
     use isideload::anisette::AnisetteClientInfo;
     use plist::{Dictionary, Value};
     let (url, listener) = endpoint().await;
@@ -416,7 +416,11 @@ async fn service_exchange(op: &str) -> (String, plist::Dictionary) {
     gs.client = reqwest::Client::builder().no_proxy().build().unwrap();
     let mut request = Dictionary::new();
     request.insert("o".into(), Value::String(op.into()));
-    request.insert("cpd".into(), Value::Dictionary(Dictionary::new()));
+    let mut cpd = Dictionary::new();
+    if let Some(serial) = serial {
+        cpd.insert("X-Apple-I-SRL-NO".into(), Value::String(serial.into()));
+    }
+    request.insert("cpd".into(), Value::Dictionary(cpd));
     let mut body = Dictionary::new();
     body.insert("Request".into(), Value::Dictionary(request));
     let mut extra = reqwest::header::HeaderMap::new();
@@ -427,16 +431,26 @@ async fn service_exchange(op: &str) -> (String, plist::Dictionary) {
 
 #[tokio::test]
 async fn provisioning_and_login_share_the_open_minis_profile() {
-    use isideload::anisette::remote_v3::{RemoteV3AnisetteProvider, state::AnisetteState};
-    let state = AnisetteState::new();
-    let headers = RemoteV3AnisetteProvider::provisioning_headers(&state).await.unwrap();
-    let (login, _) = service_exchange("init").await;
-    let serial = headers["X-Apple-I-SRL-NO"].to_str().unwrap().to_ascii_lowercase();
-    assert!(login.contains(&format!("\r\nx-apple-i-srl-no: {serial}\r\n")));
-    assert_eq!(headers.get_all("X-Apple-I-SRL-NO").iter().count(), 1);
-    assert!(headers.contains_key("X-Mme-Device-Id"));
-    assert!(headers.contains_key("X-Apple-I-MD-LU"));
-    assert!(!headers.contains_key("X-Apple-Client-App-Name"));
+    use isideload::anisette::remote_v3::{PROVISIONING_SERIAL, RemoteV3AnisetteProvider, state::AnisetteState};
+    for serial in [Some(PROVISIONING_SERIAL), None] {
+        let state = AnisetteState {
+            serial_number: serial.map(str::to_owned),
+            ..AnisetteState::new()
+        };
+        let headers = RemoteV3AnisetteProvider::provisioning_headers(&state).await.unwrap();
+        let (login, _) = service_exchange("init", state.serial_number.as_deref()).await;
+        let count = usize::from(serial.is_some());
+        assert_eq!(headers.get_all("X-Apple-I-SRL-NO").iter().count(), count);
+        assert_eq!(login.matches("x-apple-i-srl-no:").count(), count);
+        if let Some(serial) = serial {
+            assert_eq!(headers["X-Apple-I-SRL-NO"].to_str().unwrap(), serial);
+            let lower = serial.to_ascii_lowercase();
+            assert!(login.contains(&format!("\r\nx-apple-i-srl-no: {lower}\r\n")));
+        }
+        assert!(headers.contains_key("X-Mme-Device-Id"));
+        assert!(headers.contains_key("X-Apple-I-MD-LU"));
+        assert!(!headers.contains_key("X-Apple-Client-App-Name"));
+    }
 }
 
 #[tokio::test]
@@ -455,7 +469,11 @@ async fn old_registrations_stay_available_for_saved_sessions_only() {
             slots["siboot_profile_v1"] = serde_json::json!(["anisette_state"]);
         }
         storage.store_data("anisette_slots.json", &serde_json::to_vec(&slots).unwrap()).unwrap();
-        let state = AnisetteState { keychain_identifier: [1; 16], adi_pb: Some(vec![1, 2]) };
+        let state = AnisetteState {
+            keychain_identifier: [1; 16],
+            adi_pb: Some(vec![1, 2]),
+            serial_number: None,
+        };
         let mut data = Vec::new();
         plist::to_writer_xml(&mut data, &state).unwrap();
         storage.store_data("anisette_state", &data).unwrap();
@@ -476,12 +494,12 @@ async fn old_registrations_stay_available_for_saved_sessions_only() {
 #[tokio::test]
 async fn apple_wire_format_keeps_siboot_and_limits_fields_to_sign_in() {
     for op in ["init", "complete", "apptokens", "provision"] {
-        let exchange = service_exchange(op);
-        let (head, request) = timeout(Duration::from_secs(5), exchange).await.unwrap();
         let service = op != "provision";
+        let exchange = service_exchange(op, service.then_some("FixtureSerial"));
+        let (head, request) = timeout(Duration::from_secs(5), exchange).await.unwrap();
         assert!(head.contains("\r\nconnection: close\r\n"));
         assert_eq!(head.contains("\r\nx-apple-client-app-name: siboot\r\n"), service);
-        assert_eq!(head.contains("\r\nx-apple-i-srl-no: c02000000000\r\n"), service);
+        assert_eq!(head.contains("\r\nx-apple-i-srl-no: fixtureserial\r\n"), service);
         assert_eq!(head.matches("x-apple-i-srl-no:").count(), usize::from(service));
         assert!(!head.contains("x-apple-i-client-bundle-id:"));
         let params = request["Request"].as_dictionary().unwrap();

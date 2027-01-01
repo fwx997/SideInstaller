@@ -1845,6 +1845,7 @@ enum IPALibrary {
         /// The release picked under Advanced that the app downloaded this as;
         /// nil for the latest build, and for anything the user supplied.
         let version: String?
+
     }
 
     /// Which build a filename names, loose about case, separators and versions,
@@ -2074,16 +2075,41 @@ extension IPALibrary {
         let bundleID: String
         let name: String
         let version: String?
+        var facts = BuildFacts()
     }
 
-    /// IPAs on disk with their app info, newest first, one per bundle ID (the
-    /// same build can exist as both a download and an import).
+    /// IPAs on disk with their app info, newest first. Different forks may use
+    /// the same bundle ID, so refresh matching chooses by installed build.
     static func installable() -> [(entry: Entry, info: AppInfo)] {
-        var seen = Set<String>()
-        return scan().compactMap { entry in
-            guard let info = appInfo(at: entry.url),
-                  seen.insert(info.bundleID).inserted else { return nil }
-            return (entry, info)
+        scan().compactMap { entry in
+            appInfo(at: entry.url).map { (entry, $0) }
+        }
+    }
+
+    static func contentID(of url: URL) -> String? {
+        sha256(of: url)
+    }
+
+    /// Pin the checked bytes until signing finishes, even if the library file changes.
+    static func withVerifiedRefreshIPA<T>(from original: URL, expected: String,
+                                          _ sign: (URL) throws -> T) throws -> T {
+        let fm = FileManager.default
+        let id = UUID().uuidString
+        let folder = fm.temporaryDirectory.appendingPathComponent(id, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: folder) }
+        let snapshot = folder.appendingPathComponent(id + ".ipa")
+        try copy(original, to: snapshot)
+        let values = try snapshot.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              sha256(of: snapshot) == expected else { throw CocoaError(.fileReadCorruptFile) }
+        do {
+            return try sign(snapshot)
+        } catch {
+            // isideload extracts under the unique file name in the system temp directory.
+            let unpacked = fm.temporaryDirectory.appendingPathComponent(id + ".ipa_extracted")
+            try? fm.removeItem(at: unpacked)
+            throw error
         }
     }
 
@@ -2100,7 +2126,8 @@ extension IPALibrary {
         let name = display?.isEmpty == false ? display!
             : (bundleName?.isEmpty == false ? bundleName! : bundleID)
         return AppInfo(bundleID: bundleID, name: name,
-                       version: dict["CFBundleShortVersionString"] as? String)
+                       version: dict["CFBundleShortVersionString"] as? String,
+                       facts: BuildFacts(plist: dict))
     }
 
     /// The build of SideInstaller's own that the IPA at `url` is, told by its

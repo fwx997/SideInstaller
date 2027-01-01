@@ -12,7 +12,7 @@ struct ShortcutsTests {
 
     private func job(_ name: String, _ state: RefreshJob.State) -> RefreshJob {
         RefreshJob(bundleID: "com.example.\(name)", name: name,
-                   ipa: URL(fileURLWithPath: "/tmp/\(name).ipa"), teamID: nil, state: state)
+                   ipa: URL(fileURLWithPath: "/tmp/\(name).ipa"), ipaSHA256: "fixture", teamID: nil, state: state)
     }
 
     /// The headline is translated, so only its line is counted.
