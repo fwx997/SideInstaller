@@ -99,7 +99,7 @@ pub const CURRENT_MAC_CLIENT_INFO: &str =
 const CURRENT_MAC_USER_AGENT: &str = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)";
 
 /// A new identity is provisioned with and signs in using the same serial.
-pub const PROVISIONING_SERIAL: &str = "C02000000000";
+pub const PROVISIONING_SERIAL: &str = "C02000010000";
 const SERIAL_TRIES: usize = 2;
 
 fn refused_by_apple(report: &Report) -> bool {
@@ -533,7 +533,7 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
                     "Anisette identity {key} wasn't provisioned as the Mac this sign-in reports; making a new one"
                 );
                 skip.push(key);
-            } else if let Some(state) = self.load_state(&key) {
+            } else if let Some(state) = self.load_matching_state(&key) {
                 debug!("Anisette identity: {key}, which this server took before");
                 return self.use_state(&mut slots, &server, key, state);
             } else {
@@ -545,7 +545,7 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
             if !slots.fits(&key, &client, self.fresh_mac) {
                 continue;
             }
-            let Some(state) = self.load_state(&key) else {
+            let Some(state) = self.load_matching_state(&key) else {
                 continue;
             };
             match self.fetch_headers_for(&state, None).await {
@@ -621,6 +621,16 @@ impl RemoteV3AnisetteProvider {
         }
     }
 
+    fn load_matching_state(&self, key: &str) -> Option<AnisetteState> {
+        let state = self.load_state(key)?;
+        // Keep old identities for their saved developer tokens. A full sign-in
+        // must provision and authenticate with the current default serial.
+        if self.fresh_mac && state.serial_number.as_deref() == Some("C02000000000") {
+            return None;
+        }
+        Some(state)
+    }
+
     fn store_state(&self, key: &str, state: &AnisetteState) -> Result<(), Report> {
         let mut writer = std::io::BufWriter::new(Vec::new());
         plist::to_writer_xml(&mut writer, state)?;
@@ -646,7 +656,7 @@ impl RemoteV3AnisetteProvider {
 
     fn configured_serial_number(&self) -> Option<&str> {
         let serial_number = self.serial_number.trim();
-        if serial_number.is_empty() || serial_number == "0" {
+        if serial_number.is_empty() || serial_number == "0" || serial_number == "C02000000000" {
             None
         } else {
             Some(serial_number)
@@ -1148,6 +1158,7 @@ mod tests {
 
     #[test]
     fn new_identities_keep_the_serial_used_for_provisioning() {
+        assert_eq!(PROVISIONING_SERIAL, "C02000010000");
         let storage = Shared(Arc::new(InMemoryStorage::new()));
         let mut provider =
             RemoteV3AnisetteProvider::new("http://127.0.0.1", Box::new(storage.clone()), "0".into())
@@ -1177,6 +1188,8 @@ mod tests {
         assert_eq!(provider.new_state().serial_number.as_deref(), Some(PROVISIONING_SERIAL));
         provider = provider.set_serial_number("MANUAL".into());
         assert_eq!(provider.new_state().serial_number.as_deref(), Some("MANUAL"));
+        provider = provider.set_serial_number("C02000000000".into());
+        assert_eq!(provider.new_state().serial_number.as_deref(), Some(PROVISIONING_SERIAL));
     }
 
     #[test]
@@ -1194,6 +1207,28 @@ mod tests {
         assert!(refused_by_apple(&identity_refusal));
         assert!(!refused_by_apple(&account_error));
         assert!(!refused_by_apple(&report!("temporary remote server error")));
+    }
+
+    #[test]
+    fn retired_default_serial_is_kept_for_tokens_but_not_a_new_sign_in() {
+        let storage = Shared(Arc::new(InMemoryStorage::new()));
+        let mut provider = RemoteV3AnisetteProvider::new(
+            "http://127.0.0.1", Box::new(storage), "0".into(),
+        ).unwrap();
+        let mut state = AnisetteState {
+            keychain_identifier: [7; 16], adi_pb: Some(vec![1, 2, 3]),
+            serial_number: Some("C02000000000".into()),
+        };
+        provider.store_state(LEGACY_STATE_KEY, &state).unwrap();
+        assert!(provider.load_matching_state(LEGACY_STATE_KEY).is_some());
+        provider.require_current_mac_identity();
+        assert!(provider.load_matching_state(LEGACY_STATE_KEY).is_none());
+        assert!(provider.load_state(LEGACY_STATE_KEY).is_some());
+        for serial in [PROVISIONING_SERIAL, "MANUAL"] {
+            state.serial_number = Some(serial.into());
+            provider.store_state(LEGACY_STATE_KEY, &state).unwrap();
+            assert!(provider.load_matching_state(LEGACY_STATE_KEY).is_some());
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Exercise the actual HTTP probes and sign-in control flow on loopback.
-//! No Apple request, saved file or interactive prompt is used.
+//! No Apple request or interactive prompt is used; saved files are synthetic.
 use super::*;
 use std::cell::RefCell;
 use std::time::Duration;
@@ -51,8 +51,10 @@ const MISMATCH: &str = "login failed:\n ● Failed to log in to Apple ID\n \
 struct Backend {
     calls: RefCell<Vec<&'static str>>,
     reuse_ok: bool,
+    reuse_second: bool,
     fail_first: bool,
     decline: bool,
+    wrong_password: bool,
     mismatches: usize,
     offline_inits: usize,
     previous: bool,
@@ -74,7 +76,7 @@ impl SignIn for Backend {
         // The mock HTTP server accepts exactly one request. Reading from the
         // selected provider again must therefore be a cache hit.
         assert!(generator.get_client_info().await.is_ok());
-        if self.reuse_ok {
+        if self.reuse_ok || (self.reuse_second && self.calls.borrow().len() == 2) {
             return Ok(Reuse::Opened(()));
         }
         saved_result(Err("Developer error 1100: expired".into()), Some(7))
@@ -85,7 +87,7 @@ impl SignIn for Backend {
         let mut calls = self.calls.borrow_mut();
         if let Some(id) = existing {
             calls.push("same");
-            if self.fail_first {
+            if self.fail_first && calls.iter().filter(|&&call| call == "same").count() == 1 {
                 return Err("anisette: HTTP 502".into());
             }
             return Ok(id);
@@ -108,6 +110,9 @@ impl SignIn for Backend {
         assert_eq!(expired, calls.contains(&"saved"));
         assert_eq!(id, if calls.last() == Some(&"same") { 7 } else { 8 });
         calls.push("login");
+        if self.wrong_password {
+            return Err(login_error("Auth error -22406: rejected credentials".into()));
+        }
         if self.decline {
             return Err(login_error("Failed to send initial login request: HTTP 503".into()));
         }
@@ -127,12 +132,16 @@ fn cached() -> Saved {
 }
 
 async fn run(backend: &Backend, saved: Saved, status: u16) -> Result<Signed> {
+    run_at(backend, saved, status, Path::new(".")).await
+}
+
+async fn run_at(backend: &Backend, saved: Saved, status: u16, storage: &Path) -> Result<Signed> {
     let (a, first) = endpoint().await;
     let (b, second) = endpoint().await;
     let gate = Arc::new(Barrier::new(2));
     let one = tokio::spawn(serve(first, gate.clone(), status));
     let two = tokio::spawn(serve(second, gate, 200));
-    let attempt = connect(vec![a.clone(), b.clone()], Path::new("."), saved, backend, backend.previous, None);
+    let attempt = connect(vec![a.clone(), b.clone()], storage, saved, backend, backend.previous, None);
     let result = timeout(Duration::from_secs(6), attempt).await.expect("parallel probes");
     if status == 0 {
         one.abort();
@@ -142,7 +151,7 @@ async fn run(backend: &Backend, saved: Saved, status: u16) -> Result<Signed> {
     }
     two.await.unwrap();
     let (selected, (), how) = result?;
-    let preferred = matches!(status, 200 | 201) && !backend.fail_first
+    let preferred = matches!(status, 200 | 201) && !backend.fail_first && !backend.reuse_second
         && backend.offline_inits == 0 && backend.mismatches == 0;
     assert_eq!(selected, if preferred { a } else { b });
     Ok(how)
@@ -174,7 +183,7 @@ async fn initial_mismatch_advances_without_reusing_an_expired_session() {
     let backend = Backend { mismatches: 1, ..Default::default() };
     let result = run(&backend, cached(), 200).await;
     assert!(matches!(result, Ok(Signed::WithPassword)));
-    assert_eq!(*backend.calls.borrow(), ["saved", "same", "init", "new", "login"]);
+    assert_eq!(*backend.calls.borrow(), ["saved", "saved", "same", "init", "same", "login"]);
     assert!(route_error("test", "anisette identity: -29004".into()).is_err());
     assert!(!initial_refusal("other error -290040"));
 }
@@ -183,14 +192,41 @@ async fn initial_mismatch_advances_without_reusing_an_expired_session() {
 async fn expired_session_keeps_one_account_through_the_prompt() {
     let backend = Backend::default();
     assert!(matches!(run(&backend, cached(), 200).await, Ok(Signed::WithPassword)));
-    assert_eq!(*backend.calls.borrow(), ["saved", "same", "login"]);
+    assert_eq!(*backend.calls.borrow(), ["saved", "saved", "same", "login"]);
 }
 
 #[tokio::test]
 async fn unusable_headers_do_not_restart_an_expired_session() {
     let backend = Backend { fail_first: true, ..Default::default() };
     assert!(matches!(run(&backend, cached(), 200).await, Ok(Signed::WithPassword)));
-    assert_eq!(*backend.calls.borrow(), ["saved", "same", "new", "login"]);
+    assert_eq!(*backend.calls.borrow(), ["saved", "saved", "same", "same", "login"]);
+}
+
+#[tokio::test]
+async fn another_route_reuses_the_saved_session_before_any_password_prompt() {
+    let backend = Backend { reuse_second: true, ..Default::default() };
+    assert!(matches!(run(&backend, cached(), 200).await, Ok(Signed::WithoutPassword)));
+    assert_eq!(*backend.calls.borrow(), ["saved", "saved"]);
+}
+
+#[tokio::test]
+async fn password_failure_does_not_invalidate_the_saved_session_for_the_next_run() {
+    let storage = std::env::temp_dir().join(format!("siboot-reuse-{}", uuid::Uuid::new_v4()));
+    let path = apple_session::account_dir(&storage, "fixture").join(SESSION_FILE);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = br#"{"apple_id":"fixture","adsid":"fixture","token":"synthetic","duration":0,"expiry":0,"saved_at":0}"#;
+    std::fs::write(&path, original).unwrap();
+    let first = Backend { wrong_password: true, ..Default::default() };
+    let result = run_at(&first, saved_token(&storage, "fixture", unix_now()), 200, &storage).await;
+    assert!(matches!(result, Err(error) if error.raw.contains("-22406")));
+    assert_eq!(*first.calls.borrow(), ["saved", "saved", "same", "login"]);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let retry = Backend { reuse_second: true, ..Default::default() };
+    let result = run_at(&retry, saved_token(&storage, "fixture", unix_now()), 200, &storage).await;
+    assert!(matches!(result, Ok(Signed::WithoutPassword)));
+    assert_eq!(*retry.calls.borrow(), ["saved", "saved"]);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    std::fs::remove_dir_all(storage).unwrap();
 }
 
 #[tokio::test]
@@ -549,7 +585,7 @@ fn only_initial_environment_mismatch_before_password_is_retryable() {
 async fn failed_init_uses_the_remaining_probe_without_restarting() {
     let backend = Backend { offline_inits: 1, ..Default::default() };
     assert!(matches!(run(&backend, cached(), 200).await, Ok(Signed::WithPassword)));
-    assert_eq!(*backend.calls.borrow(), ["saved", "same", "offline", "new", "login"]);
+    assert_eq!(*backend.calls.borrow(), ["saved", "saved", "same", "offline", "same", "login"]);
 }
 
 #[tokio::test]

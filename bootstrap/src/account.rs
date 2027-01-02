@@ -10,7 +10,7 @@ mod server_history;
 #[cfg(test)]
 pub(crate) mod route_tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -501,21 +501,55 @@ enum Reuse<S, A> {
     Expired(Option<A>),
 }
 
+struct DeferredRoute<A> {
+    server: String,
+    generator: AnisetteDataGenerator,
+    account: Option<A>,
+}
+
+// A provider can reject a token bound to another provider's identity. Try the
+// saved token on every available route before starting any password sign-in.
+struct RouteCandidates<A> {
+    rejected: VecDeque<DeferredRoute<A>>,
+    replaying: bool,
+    exhausted: Option<Fail>,
+}
+
+impl<A> RouteCandidates<A> {
+    fn new() -> Self {
+        Self { rejected: VecDeque::new(), replaying: false, exhausted: None }
+    }
+
+    async fn next(&mut self, probes: &mut probes::Probes, storage: &Path) -> Result<DeferredRoute<A>> {
+        if !self.replaying {
+            match probes.next(storage).await {
+                Ok((server, generator)) => return Ok(DeferredRoute { server, generator, account: None }),
+                Err(error) => self.exhausted = Some(error),
+            }
+            self.replaying = true;
+        }
+        self.rejected.pop_front().ok_or_else(|| {
+            self.exhausted.take().unwrap_or_else(|| no_server(probes.server_count(), String::new()))
+        })
+    }
+}
+
 async fn connect<B: SignIn>(
     servers: Vec<String>,
     storage: &Path,
-    mut saved: Saved,
+    saved: Saved,
     backend: &B,
     prefer_first: bool,
     source: Option<&str>,
 ) -> Result<(String, B::Session, Signed)> {
     let mut probes = probes::Probes::start(servers, prefer_first, source);
+    let mut candidates = RouteCandidates::new();
     let mut failure: Option<String> = None;
     let mut attempts = 0;
     let mut duplicates = 0;
     let mut refused = Vec::new();
     loop {
-        let (server, generator) = match probes.next(storage).await {
+        let DeferredRoute { server, generator, account: prepared } = match candidates.next(&mut probes, storage).await {
             Ok(next) => next,
             Err(error) => {
                 tracing::info!(
@@ -531,9 +565,19 @@ async fn connect<B: SignIn>(
         };
         attempts += 1;
         ui::status(&format!("signing in through {} (#{attempts})", host_of(&server)));
-        let prepare = prepare_route(backend, &mut saved, generator);
+        let prepare = async {
+            if candidates.replaying {
+                backend.prepare(generator.clone(), prepared).await.map(Route::Ready)
+            } else {
+                prepare_route(backend, &saved, generator.clone()).await
+            }
+        };
         let account = match probes::during(&mut probes, prepare).await {
             Ok(Route::Opened(session)) => return Ok((server, session, Signed::WithoutPassword)),
+            Ok(Route::Rejected(account)) => {
+                candidates.rejected.push_back(DeferredRoute { server, generator, account });
+                continue;
+            }
             Ok(Route::Ready(account)) => account,
             Err(error) => {
                 remember_failure(&mut failure, route_error(&server, error)?);
@@ -546,7 +590,7 @@ async fn connect<B: SignIn>(
             tracing::info!("Anisette: #{attempts} repeats an earlier refused registration, skipping Apple init");
             continue;
         }
-        let expired = matches!(saved, Saved::RunOut);
+        let expired = !matches!(saved, Saved::None);
         let login = |started| backend.login(account, expired, &server, started);
         match probes::initial(&mut probes, login).await? {
             LoginStep::Opened(session) => return Ok((server, session, Signed::WithPassword)),
@@ -564,14 +608,14 @@ async fn connect<B: SignIn>(
 enum Route<S, A> {
     Opened(S),
     Ready(A),
+    Rejected(Option<A>),
 }
 
 async fn prepare_route<B: SignIn>(
     backend: &B,
-    saved: &mut Saved,
+    saved: &Saved,
     generator: AnisetteDataGenerator,
 ) -> Attempt<Route<B::Session, B::Account>> {
-    let mut account = None;
     if let Saved::Usable(token) = saved {
         match backend.reuse(token, generator.clone()).await? {
             Reuse::Opened(session) => {
@@ -580,13 +624,10 @@ async fn prepare_route<B: SignIn>(
                 ui::detail(&format!("used the saved sign-in: {lifetime}"));
                 return Ok(Route::Opened(session));
             }
-            Reuse::Expired(prepared) => account = prepared,
+            Reuse::Expired(prepared) => return Ok(Route::Rejected(prepared)),
         }
-        // A definitive refusal applies even if preparing this server fails.
-        // Leave the on-disk file alone until a successful sign-in replaces it.
-        *saved = Saved::RunOut;
     }
-    backend.prepare(generator, account).await.map(Route::Ready)
+    backend.prepare(generator, None).await.map(Route::Ready)
 }
 
 fn route_error(server: &str, error: String) -> Result<String> {
